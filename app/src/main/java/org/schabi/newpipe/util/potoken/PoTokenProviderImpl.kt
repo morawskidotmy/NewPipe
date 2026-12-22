@@ -41,13 +41,8 @@ object PoTokenProviderImpl : PoTokenProvider {
      */
     private const val MIN_PO_TOKEN_RESET_INTERVAL_MILLIS = 30 * 1000L
 
-    private val webPoTokenResetRequestLock = Any()
-
-    /**
-     * When the poToken generator was last reset, initialised so that the first request is always
-     * accepted.
-     */
-    private var lastWebPoTokenResetRequestMillis = -MIN_PO_TOKEN_RESET_INTERVAL_MILLIS
+    private val poTokenResetRateLimiter =
+        PoTokenResetRateLimiter(MIN_PO_TOKEN_RESET_INTERVAL_MILLIS)
 
     override fun getWebClientPoToken(videoId: String): PoTokenResult? {
         if (!webViewSupported || webViewBadImpl) {
@@ -85,13 +80,9 @@ object PoTokenProviderImpl : PoTokenProvider {
      * ignored, since recreating the poToken generator is expensive
      */
     fun requestWebClientPoTokenReset(): Boolean {
-        synchronized(webPoTokenResetRequestLock) {
-            val now = SystemClock.elapsedRealtime()
-            if (now - lastWebPoTokenResetRequestMillis < MIN_PO_TOKEN_RESET_INTERVAL_MILLIS) {
-                Log.w(TAG, "Not resetting the poToken generator again so soon")
-                return false
-            }
-            lastWebPoTokenResetRequestMillis = now
+        if (!poTokenResetRateLimiter.tryReset(SystemClock.elapsedRealtime())) {
+            Log.w(TAG, "Not resetting the poToken generator again so soon")
+            return false
         }
 
         webPoTokenGeneratorResetRequested.set(true)
@@ -117,30 +108,39 @@ object PoTokenProviderImpl : PoTokenProvider {
                     resetRequested || webPoTokenGenerator!!.isExpired()
 
                 if (shouldRecreate) {
-                    val innertubeClientRequestInfo = InnertubeClientRequestInfo.ofWebClient()
-                    innertubeClientRequestInfo.clientInfo.clientVersion =
-                        YoutubeParsingHelper.getClientVersion()
+                    try {
+                        val innertubeClientRequestInfo = InnertubeClientRequestInfo.ofWebClient()
+                        innertubeClientRequestInfo.clientInfo.clientVersion =
+                            YoutubeParsingHelper.getClientVersion()
 
-                    webPoTokenVisitorData = YoutubeParsingHelper.getVisitorDataFromInnertube(
-                        innertubeClientRequestInfo,
-                        NewPipe.getPreferredLocalization(),
-                        NewPipe.getPreferredContentCountry(),
-                        YoutubeParsingHelper.getYouTubeHeaders(),
-                        YoutubeParsingHelper.YOUTUBEI_V1_URL,
-                        null,
-                        false
-                    )
-                    // close the current webPoTokenGenerator on the main thread
-                    webPoTokenGenerator?.let { Handler(Looper.getMainLooper()).post { it.close() } }
+                        webPoTokenVisitorData = YoutubeParsingHelper.getVisitorDataFromInnertube(
+                            innertubeClientRequestInfo,
+                            NewPipe.getPreferredLocalization(),
+                            NewPipe.getPreferredContentCountry(),
+                            YoutubeParsingHelper.getYouTubeHeaders(),
+                            YoutubeParsingHelper.YOUTUBEI_V1_URL,
+                            null,
+                            false
+                        )
+                        // close the current webPoTokenGenerator on the main thread
+                        webPoTokenGenerator?.let {
+                            Handler(Looper.getMainLooper()).post { it.close() }
+                        }
 
-                    // create a new webPoTokenGenerator
-                    webPoTokenGenerator = PoTokenWebView
-                        .newPoTokenGenerator(App.instance).blockingGet()
+                        // create a new webPoTokenGenerator
+                        webPoTokenGenerator = PoTokenWebView
+                            .newPoTokenGenerator(App.instance).blockingGet()
 
-                    // The streaming poToken needs to be generated exactly once before generating
-                    // any other (player) tokens.
-                    webPoTokenStreamingPot = webPoTokenGenerator!!
-                        .generatePoToken(webPoTokenVisitorData!!).blockingGet()
+                        // The streaming poToken needs to be generated exactly once before
+                        // generating any other (player) tokens.
+                        webPoTokenStreamingPot = webPoTokenGenerator!!
+                            .generatePoToken(webPoTokenVisitorData!!).blockingGet()
+                    } catch (throwable: Throwable) {
+                        // Don't lose the request to recreate the generator, so that it is done
+                        // again the next time a poToken is needed.
+                        webPoTokenGeneratorResetRequested.set(true)
+                        throw throwable
+                    }
                 }
 
                 return@synchronized Quadruple(

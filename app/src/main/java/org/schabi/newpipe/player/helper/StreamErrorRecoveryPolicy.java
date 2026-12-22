@@ -12,11 +12,11 @@ package org.schabi.newpipe.player.helper;
  * </p>
  *
  * <p>
- * The number of recovery attempts in a row is limited, so that streams which are broken beyond
- * URL expiration (e.g. videos which were removed or which are geo-restricted) don't cause an
- * endless loop of reloads. As soon as playback has been working for
- * {@link #STABLE_PLAYBACK_RESET_MILLIS}, the counter is reset: a stream which fails again much
- * later deserves new recovery attempts.
+ * The number of attempts in a row is limited, so that streams which are broken beyond URL
+ * expiration (e.g. videos which were removed or which are geo-restricted) don't cause an endless
+ * loop of reloads. As soon as the playback worked for a while, see
+ * {@link #onStablePlayback()}, the counter is reset: a stream which fails again much later
+ * deserves new attempts.
  * </p>
  *
  * <p>
@@ -25,8 +25,8 @@ package org.schabi.newpipe.player.helper;
  */
 public final class StreamErrorRecoveryPolicy {
     /**
-     * The value returned by {@link #getRetryDelayMillis(long)} when no recovery attempt should be
-     * made.
+     * The value returned by the {@code getRetryDelayMillis} methods when no recovery attempt
+     * should be made.
      */
     public static final long NO_RETRY = -1;
 
@@ -36,10 +36,10 @@ public final class StreamErrorRecoveryPolicy {
     public static final int MAX_CONSECUTIVE_ATTEMPTS = 3;
 
     /**
-     * The time of successful playback after which the counter of consecutive recovery attempts is
-     * reset.
+     * The maximum number of times the poTokens of the stream which is played are recreated, since
+     * a poToken generation is expensive.
      */
-    public static final long STABLE_PLAYBACK_RESET_MILLIS = 60_000;
+    public static final int MAX_PO_TOKEN_RESETS_FOR_CURRENT_ITEM = 2;
 
     /**
      * The delay before the first recovery attempt. It is multiplied by the number of the attempt,
@@ -47,71 +47,73 @@ public final class StreamErrorRecoveryPolicy {
      */
     public static final long BASE_RETRY_DELAY_MILLIS = 1_000;
 
-    private static final long NO_ATTEMPT_YET = Long.MIN_VALUE;
-
-    /**
-     * The number of consecutive attempts, used for the delay and for giving up. It is reset when
-     * the playback worked for {@link #STABLE_PLAYBACK_RESET_MILLIS}, so that a stream which only
-     * fails rarely gets new attempts.
-     */
     private int consecutiveAttempts;
-
-    /**
-     * The number of recovery attempts done for the current stream, which is only reset when
-     * another stream is played. It is needed to decide when to recreate the poTokens: a stream
-     * can fail every few minutes, which resets {@link #consecutiveAttempts} but is still the same
-     * stream failing again.
-     */
     private int recoveryAttemptsForCurrentItem;
-
-    private long lastAttemptTimeMillis = NO_ATTEMPT_YET;
+    private int poTokenResetsForCurrentItem;
 
     /**
      * Reports a playback error caused by a stream source and returns how long to wait before
      * recovering from it.
      *
-     * @param nowMillis the current time, in milliseconds, from a monotonic clock, such as
-     *                  {@link android.os.SystemClock#elapsedRealtime()}
      * @return the delay, in milliseconds, before reloading the stream, or {@link #NO_RETRY} if
      * the stream should not be recovered
      */
-    public long getRetryDelayMillis(final long nowMillis) {
-        return getRetryDelayMillis(nowMillis, MAX_CONSECUTIVE_ATTEMPTS);
+    public long getRetryDelayMillis() {
+        return getRetryDelayMillis(MAX_CONSECUTIVE_ATTEMPTS);
     }
 
     /**
-     * Same as {@link #getRetryDelayMillis(long)}, with a custom maximum number of consecutive
+     * Same as {@link #getRetryDelayMillis()}, with a custom maximum number of consecutive
      * attempts, e.g. for errors which can only be caused by a stale stream URL in rare cases.
      *
-     * @param nowMillis   the current time, in milliseconds, from a monotonic clock
      * @param maxAttempts the maximum number of consecutive attempts
      * @return the delay, in milliseconds, before reloading the stream, or {@link #NO_RETRY} if
      * the stream should not be recovered
      */
-    public long getRetryDelayMillis(final long nowMillis, final int maxAttempts) {
-        if (lastAttemptTimeMillis != NO_ATTEMPT_YET
-                && nowMillis - lastAttemptTimeMillis >= STABLE_PLAYBACK_RESET_MILLIS) {
-            consecutiveAttempts = 0;
-        }
-
+    public long getRetryDelayMillis(final int maxAttempts) {
         if (consecutiveAttempts >= maxAttempts) {
             return NO_RETRY;
         }
 
         ++consecutiveAttempts;
         ++recoveryAttemptsForCurrentItem;
-        lastAttemptTimeMillis = nowMillis;
         return BASE_RETRY_DELAY_MILLIS * consecutiveAttempts;
     }
 
     /**
-     * Resets this policy, e.g. because the user started another stream, which is unrelated to
-     * the previous one.
+     * To be called when the playback of the current stream worked for a while, so that the next
+     * failure of this stream gets its own attempts. The number of attempts made for the stream is
+     * kept, as it is still the same stream failing.
+     */
+    public void onStablePlayback() {
+        consecutiveAttempts = 0;
+    }
+
+    /**
+     * Resets this policy, e.g. because another stream is played, which is unrelated to the
+     * previous one.
      */
     public void reset() {
         consecutiveAttempts = 0;
         recoveryAttemptsForCurrentItem = 0;
-        lastAttemptTimeMillis = NO_ATTEMPT_YET;
+        poTokenResetsForCurrentItem = 0;
+    }
+
+    /**
+     * @return whether the poTokens of the current stream should be recreated for the next recovery
+     * attempt, which is the case when the fresh stream URLs alone didn't help
+     */
+    public boolean shouldRecreatePoTokens() {
+        return recoveryAttemptsForCurrentItem >= 2
+                && poTokenResetsForCurrentItem < MAX_PO_TOKEN_RESETS_FOR_CURRENT_ITEM;
+    }
+
+    /**
+     * To be called when the poTokens have been recreated, so that they are not recreated again
+     * and again for the same stream.
+     */
+    public void onPoTokensRecreated() {
+        ++poTokenResetsForCurrentItem;
     }
 
     /**
@@ -122,8 +124,8 @@ public final class StreamErrorRecoveryPolicy {
     }
 
     /**
-     * @return how many recovery attempts have been made for the stream which is currently
-     * played, regardless of how much time passed between them
+     * @return how many recovery attempts have been made for the stream which is currently played,
+     * regardless of how much time passed between them
      */
     public int getRecoveryAttemptsForCurrentItem() {
         return recoveryAttemptsForCurrentItem;

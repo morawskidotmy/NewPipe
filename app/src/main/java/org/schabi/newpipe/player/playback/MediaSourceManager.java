@@ -137,8 +137,11 @@ public class MediaSourceManager {
     /**
      * Whether this manager has been disposed, e.g. because the player was reloaded with another
      * one. A disposed manager must not change the state of the player anymore.
+     *
+     * <p>Written when the manager is disposed on the main thread, and read when the removal of a
+     * media source from the playlist completes, which also happens on the main thread.</p>
      */
-    private boolean disposed;
+    private volatile boolean disposed;
 
     public MediaSourceManager(@NonNull final PlaybackListener listener,
                               @NonNull final PlayQueue playQueue) {

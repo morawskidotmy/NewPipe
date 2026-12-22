@@ -352,7 +352,9 @@ class PoTokenWebView private constructor(
         // Fail the poToken generations which are still in progress, so that the threads waiting
         // for their results don't block forever.
         popAllPoTokenEmitters().forEach { (_, emitter) ->
-            emitter.onError(PoTokenException("The poToken generator has been closed"))
+            if (!emitter.isDisposed) {
+                emitter.onError(PoTokenException("The poToken generator has been closed"))
+            }
         }
 
         webView.clearHistory()
