@@ -143,23 +143,12 @@ public class MediaSourceManager {
      */
     private volatile boolean disposed;
 
-    public MediaSourceManager(@NonNull final PlaybackListener listener,
-                              @NonNull final PlayQueue playQueue) {
-        this(listener, playQueue, 400L,
-                /*playbackNearEndGapMillis=*/TimeUnit.MILLISECONDS.convert(30, TimeUnit.SECONDS),
-                /*progressUpdateIntervalMillis*/TimeUnit.MILLISECONDS.convert(2, TimeUnit.SECONDS),
-                /*forceReloadCurrentItemStreamInfo=*/false);
-    }
-
     /**
-     * Same as {@link #MediaSourceManager(PlaybackListener, PlayQueue)}, but allows to force the
-     * stream info of the item which is currently playing to be fetched again from the service,
-     * instead of being taken from the cache.
-     *
      * @param listener                          the {@link PlaybackListener} to notify
      * @param playQueue                         the {@link PlayQueue} to use
      * @param forceReloadCurrentItemStreamInfo  whether the stream info of the item currently
-     *                                          being played must be reloaded from the service
+     *                                          being played must be fetched again from the service
+     *                                          instead of being taken from the cache
      * @see PlayQueueItem#getStream(boolean)
      */
     public MediaSourceManager(@NonNull final PlaybackListener listener,

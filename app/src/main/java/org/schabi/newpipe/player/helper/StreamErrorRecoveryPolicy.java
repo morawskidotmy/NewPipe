@@ -25,8 +25,8 @@ package org.schabi.newpipe.player.helper;
  */
 public final class StreamErrorRecoveryPolicy {
     /**
-     * The value returned by the {@code onStreamError} methods when no recovery attempt should
-     * be made.
+     * The value returned by {@link #onStreamError(int)} when no recovery attempt should be
+     * made.
      */
     public static final long NO_RETRY = -1;
 
