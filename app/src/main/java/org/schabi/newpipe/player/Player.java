@@ -290,6 +290,13 @@ public final class Player implements PlaybackListener, Listener {
     @Nullable
     private Runnable pendingStreamErrorRecovery;
 
+    /**
+     * Whether the stream which is currently played is being reloaded because it failed, e.g. to
+     * avoid treating the reload as the start of another stream and to keep the UI showing the
+     * stream instead of flashing the "blocked" state.
+     */
+    private boolean isRecoveringStream;
+
     /*//////////////////////////////////////////////////////////////////////////
     // Constructor
     //////////////////////////////////////////////////////////////////////////*/
@@ -505,7 +512,7 @@ public final class Player implements PlaybackListener, Listener {
             if (simpleExoPlayer.getPlaybackState()
                     == com.google.android.exoplayer2.Player.STATE_IDLE) {
                 // the user asked for this stream again, so give it new error recovery attempts
-                streamErrorRecoveryPolicy.reset();
+                startStreamErrorRecoveryForNewStream();
                 simpleExoPlayer.prepare();
             }
             simpleExoPlayer.seekTo(playQueue.getIndex(), newQueue.getItem().getRecoveryPosition());
@@ -521,7 +528,7 @@ public final class Player implements PlaybackListener, Listener {
             if (simpleExoPlayer.getPlaybackState()
                     == com.google.android.exoplayer2.Player.STATE_IDLE) {
                 // the user asked for this stream again, so give it new error recovery attempts
-                streamErrorRecoveryPolicy.reset();
+                startStreamErrorRecoveryForNewStream();
                 simpleExoPlayer.prepare();
             }
             simpleExoPlayer.setPlayWhenReady(playWhenReady);
@@ -569,9 +576,12 @@ public final class Player implements PlaybackListener, Listener {
 
 
     public void handleIntentPost(final PlayerType oldPlayerType) {
-        if (oldPlayerType != playerType && playQueue != null) {
-            // If playerType changes from one to another we should reload the player
-            // (to disable/enable video stream or to set quality)
+        // If playerType changes from one to another we should reload the player
+        // (to disable/enable video stream or to set quality)
+        // A pending stream error recovery reloads the stream anyway, and it uses the new player
+        // type too, so don't load the cached stream info in that case.
+        if (oldPlayerType != playerType && playQueue != null
+                && !isStreamErrorRecoveryPending()) {
             reloadPlayQueueManager();
         }
 
@@ -635,7 +645,7 @@ public final class Player implements PlaybackListener, Listener {
 
         playQueue = queue;
         playQueue.init();
-        streamErrorRecoveryPolicy.reset();
+        startStreamErrorRecoveryForNewStream();
         reloadPlayQueueManager();
 
         UIs.call(PlayerUi::initPlayback);
@@ -698,10 +708,7 @@ public final class Player implements PlaybackListener, Listener {
         UIs.call(PlayerUi::destroyPlayer);
 
         // cancel a pending stream error recovery attempt, it would act on a destroyed player
-        if (pendingStreamErrorRecovery != null) {
-            mainHandler.removeCallbacks(pendingStreamErrorRecovery);
-            pendingStreamErrorRecovery = null;
-        }
+        cancelPendingStreamErrorRecovery();
 
         if (!exoPlayerIsNull()) {
             simpleExoPlayer.removeListener(this);
@@ -750,14 +757,11 @@ public final class Player implements PlaybackListener, Listener {
         final long windowPos = simpleExoPlayer.getCurrentPosition();
         final long duration = simpleExoPlayer.getDuration();
 
-        if (duration == C.TIME_UNSET) {
-            // The position can't be clamped to the duration of a stream of unknown length.
-            return;
-        }
-
+        // The position can't be clamped to the duration of a stream of unknown length.
         // No further checks due to the discussion in
         // https://github.com/TeamNewPipe/NewPipe/pull/7195#issuecomment-962624380
-        setRecovery(queuePos, MathUtils.clamp(windowPos, 0, duration));
+        setRecovery(queuePos, duration == C.TIME_UNSET
+                ? windowPos : MathUtils.clamp(windowPos, 0, duration));
     }
 
     /**
@@ -781,6 +785,34 @@ public final class Player implements PlaybackListener, Listener {
             Log.d(TAG, "Setting recovery, queue: " + queuePos + ", pos: " + windowPos);
         }
         playQueue.setRecovery(queuePos, windowPos);
+    }
+
+    /**
+     * Cancels a stream error recovery attempt which is waiting to be done, e.g. because another
+     * stream is played or because the playback is going to be stopped.
+     */
+    private void cancelPendingStreamErrorRecovery() {
+        if (pendingStreamErrorRecovery != null) {
+            mainHandler.removeCallbacks(pendingStreamErrorRecovery);
+            pendingStreamErrorRecovery = null;
+        }
+        isRecoveringStream = false;
+    }
+
+    /**
+     * Starts the stream error recovery attempts of another stream: cancels a recovery attempt
+     * which is still pending and gives the new stream its own attempts.
+     */
+    private void startStreamErrorRecoveryForNewStream() {
+        cancelPendingStreamErrorRecovery();
+        streamErrorRecoveryPolicy.reset();
+    }
+
+    /**
+     * @return whether the stream which failed is waiting to be reloaded
+     */
+    private boolean isStreamErrorRecoveryPending() {
+        return pendingStreamErrorRecovery != null;
     }
 
     public void reloadPlayQueueManager() {
@@ -1192,11 +1224,14 @@ public final class Player implements PlaybackListener, Listener {
         }
 
         currentItem = null;
-        currentMetadata = null;
-        simpleExoPlayer.stop();
-        isPrepared = false;
 
-        changeState(STATE_BLOCKED);
+        if (!isRecoveringStream) {
+            currentMetadata = null;
+            simpleExoPlayer.stop();
+            isPrepared = false;
+
+            changeState(STATE_BLOCKED);
+        }
     }
 
     @Override // own playback listener
@@ -1211,6 +1246,7 @@ public final class Player implements PlaybackListener, Listener {
         if (currentState == STATE_BLOCKED) {
             changeState(STATE_BUFFERING);
         }
+        isRecoveringStream = false;
         simpleExoPlayer.setMediaSource(mediaSource, false);
         simpleExoPlayer.prepare();
     }
@@ -1312,7 +1348,7 @@ public final class Player implements PlaybackListener, Listener {
 
         if (playQueue.getIndex() < playQueue.size() - 1) {
             // the next stream gets its own stream error recovery attempts
-            streamErrorRecoveryPolicy.reset();
+            startStreamErrorRecoveryForNewStream();
             playQueue.offsetIndex(+1);
         }
         if (isProgressLoopRunning()) {
@@ -1542,7 +1578,7 @@ public final class Player implements PlaybackListener, Listener {
                 if (getCurrentState() != STATE_BLOCKED && newIndex != playQueue.getIndex()) {
                     saveStreamProgressStateCompleted(); // current stream has ended
                     // the stream error recovery attempts are per stream
-                    streamErrorRecoveryPolicy.reset();
+                    startStreamErrorRecoveryForNewStream();
                     playQueue.setIndex(newIndex);
                 }
                 break;
@@ -1625,6 +1661,7 @@ public final class Player implements PlaybackListener, Listener {
         Log.e(TAG, "ExoPlayer - onPlayerError() called with:", error);
 
         saveStreamProgressState();
+        isRecoveringStream = false;
         boolean isCatchableException = false;
 
         switch (error.errorCode) {
@@ -1634,7 +1671,9 @@ public final class Player implements PlaybackListener, Listener {
                 simpleExoPlayer.prepare();
                 // Inform the user that we are reloading the stream by
                 // switching to the buffering state
-                onBuffering();
+                if (currentState != STATE_BLOCKED) {
+                    changeState(STATE_BUFFERING);
+                }
                 break;
             case ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE:
             case ERROR_CODE_IO_BAD_HTTP_STATUS:
@@ -1660,10 +1699,20 @@ public final class Player implements PlaybackListener, Listener {
                 break;
             case ERROR_CODE_TIMEOUT:
             case ERROR_CODE_IO_UNSPECIFIED:
+            case ERROR_CODE_UNSPECIFIED:
+                // These errors can be caused by stream URLs which don't work anymore, e.g. when
+                // a failed load of a stream segment is reported as an unspecified IO error, so
+                // try to reload the stream with fresh URLs before giving up.
+                if (recoverFromStreamError(error.errorCode)) {
+                    isCatchableException = true;
+                    break;
+                }
+                skipCurrentStream();
+                break;
             case ERROR_CODE_IO_NETWORK_CONNECTION_FAILED:
             case ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT:
-            case ERROR_CODE_UNSPECIFIED:
-                // Reload playback on unexpected errors:
+                // Reload playback on network errors, keeping the cached stream info: fetching it
+                // again would fail as well while there is no connection.
                 setRecovery();
                 reloadPlayQueueManager();
                 break;
@@ -1741,11 +1790,11 @@ public final class Player implements PlaybackListener, Listener {
             changeState(STATE_BUFFERING);
         }
 
-        // Only reset the poToken generator once per series of attempts: the second attempt uses
-        // fresh stream URLs, and only if that didn't help the poTokens themselves have to be
-        // recreated, like an app restart does.
+        // Recreate the poTokens once per stream which keeps failing: fresh stream URLs alone are
+        // not enough if the poTokens themselves are rejected. The second attempt uses fresh URLs
+        // only, since a new poToken generation is expensive.
         final boolean recreatePoToken =
-                streamErrorRecoveryPolicy.getConsecutiveAttempts() == 2;
+                streamErrorRecoveryPolicy.getRecoveryAttemptsForCurrentItem() >= 2;
 
         // Only keep the latest recovery attempt: several errors can be reported for the same
         // failure, e.g. one per media source of a merged source.
@@ -1759,9 +1808,14 @@ public final class Player implements PlaybackListener, Listener {
                 return;
             }
 
-            if (recreatePoToken) {
-                PoTokenProviderImpl.INSTANCE.requestWebClientPoTokenReset();
+            if (recreatePoToken
+                    && !PoTokenProviderImpl.INSTANCE.requestWebClientPoTokenReset()) {
+                Log.w(TAG, "Playback - Not resetting the poTokens again so soon");
             }
+
+            // Keep the UI and the metadata of the stream while it is reloaded, as this is the
+            // same stream and not a new one.
+            isRecoveringStream = true;
 
             // Reload the stream, forcing its stream info to be fetched again: the URLs of the
             // cached one are the ones which just failed.
@@ -1787,12 +1841,17 @@ public final class Player implements PlaybackListener, Listener {
         if (exoPlayerIsNull() || playQueue == null || playQueue.size() <= 1
                 // PlayQueue.error() doesn't wrap around, so the last stream can't be skipped
                 || playQueue.getIndex() + 1 >= playQueue.size()) {
+            // The playback has failed and there is nothing to skip to, so don't pretend that the
+            // failed stream is still playing.
+            if (!isPlaying() && currentState != STATE_BLOCKED) {
+                changeState(STATE_PAUSED);
+            }
             return;
         }
 
         playQueue.error();
         // the next stream gets its own stream error recovery attempts
-        streamErrorRecoveryPolicy.reset();
+        startStreamErrorRecoveryForNewStream();
 
         // The next stream gets its URLs from the cached stream info as well by default, but that
         // info is as old as the one of the stream which just failed, so it may not work either.
@@ -1964,7 +2023,7 @@ public final class Player implements PlaybackListener, Listener {
             }
         }
 
-        if (isStopped()) {
+        if (isStopped() && !isStreamErrorRecoveryPending()) {
             // Some phones suspend a paused player after 10 minutes. This causes the player to
             // enter STATE_IDLE, causing playback to fail. So we try to recover from that here,
             // and give the stream new error recovery attempts: if the cached stream info is the
@@ -2024,7 +2083,7 @@ public final class Player implements PlaybackListener, Listener {
             playQueue.offsetIndex(-1);
             if (playQueue.getIndex() != oldIndex) {
                 // the stream which is played now gets its own error recovery attempts
-                streamErrorRecoveryPolicy.reset();
+                startStreamErrorRecoveryForNewStream();
             }
         }
         triggerProgressUpdate();
@@ -2043,7 +2102,7 @@ public final class Player implements PlaybackListener, Listener {
         playQueue.offsetIndex(+1);
         if (playQueue.getIndex() != oldIndex) {
             // the stream which is played now gets its own error recovery attempts
-            streamErrorRecoveryPolicy.reset();
+            startStreamErrorRecoveryForNewStream();
         }
         triggerProgressUpdate();
     }
@@ -2440,7 +2499,8 @@ public final class Player implements PlaybackListener, Listener {
                 setRecovery();
             }
 
-            if (playQueueManagerReloadingNeeded(sourceType, info, getVideoRendererIndex())) {
+            if (playQueueManagerReloadingNeeded(sourceType, info, getVideoRendererIndex())
+                    && !isStreamErrorRecoveryPending()) {
                 reloadPlayQueueManager();
             }
         }, () -> {
@@ -2455,7 +2515,9 @@ public final class Player implements PlaybackListener, Listener {
                 // making sure to save playback position before reloadPlayQueueManager()
                 setRecovery();
             }
-            reloadPlayQueueManager();
+            if (!isStreamErrorRecoveryPending()) {
+                reloadPlayQueueManager();
+            }
         });
 
         // Disable or enable video and subtitles renderers depending on the
@@ -2583,7 +2645,10 @@ public final class Player implements PlaybackListener, Listener {
         saveStreamProgressState();
         setRecovery();
         videoResolver.setPlaybackQuality(quality);
-        reloadPlayQueueManager();
+        // A pending stream error recovery reloads the stream anyway, with the new quality.
+        if (!isStreamErrorRecoveryPending()) {
+            reloadPlayQueueManager();
+        }
     }
 
     public void setAudioTrack(@Nullable final String audioTrackId) {
@@ -2591,7 +2656,10 @@ public final class Player implements PlaybackListener, Listener {
         setRecovery();
         videoResolver.setAudioTrack(audioTrackId);
         audioResolver.setAudioTrack(audioTrackId);
-        reloadPlayQueueManager();
+        // A pending stream error recovery reloads the stream anyway, with the new audio track.
+        if (!isStreamErrorRecoveryPending()) {
+            reloadPlayQueueManager();
+        }
     }
 
 

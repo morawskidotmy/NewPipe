@@ -39,10 +39,15 @@ object PoTokenProviderImpl : PoTokenProvider {
      * The minimum time between two poToken resets, since recreating the generator is expensive and
      * a poToken which has just been rejected is unlikely to work again that quickly.
      */
-    private const val MIN_PO_TOKEN_RESET_INTERVAL_MILLIS = 5 * 60 * 1000L
+    private const val MIN_PO_TOKEN_RESET_INTERVAL_MILLIS = 30 * 1000L
 
     private val webPoTokenResetRequestLock = Any()
-    private var lastWebPoTokenResetRequestMillis = 0L
+
+    /**
+     * When the poToken generator was last reset, initialised so that the first request is always
+     * accepted.
+     */
+    private var lastWebPoTokenResetRequestMillis = -MIN_PO_TOKEN_RESET_INTERVAL_MILLIS
 
     override fun getWebClientPoToken(videoId: String): PoTokenResult? {
         if (!webViewSupported || webViewBadImpl) {
@@ -75,18 +80,22 @@ object PoTokenProviderImpl : PoTokenProvider {
      *
      * <p>This method doesn't block and doesn't wait for a poToken generation which is in progress,
      * so it is safe to call it from the main thread.</p>
+     *
+     * @return whether the reset has been accepted; requests done shortly after a previous one are
+     * ignored, since recreating the poToken generator is expensive
      */
-    fun requestWebClientPoTokenReset() {
+    fun requestWebClientPoTokenReset(): Boolean {
         synchronized(webPoTokenResetRequestLock) {
             val now = SystemClock.elapsedRealtime()
             if (now - lastWebPoTokenResetRequestMillis < MIN_PO_TOKEN_RESET_INTERVAL_MILLIS) {
                 Log.w(TAG, "Not resetting the poToken generator again so soon")
-                return
+                return false
             }
             lastWebPoTokenResetRequestMillis = now
         }
 
         webPoTokenGeneratorResetRequested.set(true)
+        return true
     }
 
     /**

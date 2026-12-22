@@ -49,7 +49,21 @@ public final class StreamErrorRecoveryPolicy {
 
     private static final long NO_ATTEMPT_YET = Long.MIN_VALUE;
 
+    /**
+     * The number of consecutive attempts, used for the delay and for giving up. It is reset when
+     * the playback worked for {@link #STABLE_PLAYBACK_RESET_MILLIS}, so that a stream which only
+     * fails rarely gets new attempts.
+     */
     private int consecutiveAttempts;
+
+    /**
+     * The number of recovery attempts done for the current stream, which is only reset when
+     * another stream is played. It is needed to decide when to recreate the poTokens: a stream
+     * can fail every few minutes, which resets {@link #consecutiveAttempts} but is still the same
+     * stream failing again.
+     */
+    private int recoveryAttemptsForCurrentItem;
+
     private long lastAttemptTimeMillis = NO_ATTEMPT_YET;
 
     /**
@@ -85,6 +99,7 @@ public final class StreamErrorRecoveryPolicy {
         }
 
         ++consecutiveAttempts;
+        ++recoveryAttemptsForCurrentItem;
         lastAttemptTimeMillis = nowMillis;
         return BASE_RETRY_DELAY_MILLIS * consecutiveAttempts;
     }
@@ -95,6 +110,7 @@ public final class StreamErrorRecoveryPolicy {
      */
     public void reset() {
         consecutiveAttempts = 0;
+        recoveryAttemptsForCurrentItem = 0;
         lastAttemptTimeMillis = NO_ATTEMPT_YET;
     }
 
@@ -103,5 +119,13 @@ public final class StreamErrorRecoveryPolicy {
      */
     public int getConsecutiveAttempts() {
         return consecutiveAttempts;
+    }
+
+    /**
+     * @return how many recovery attempts have been made for the stream which is currently
+     * played, regardless of how much time passed between them
+     */
+    public int getRecoveryAttemptsForCurrentItem() {
+        return recoveryAttemptsForCurrentItem;
     }
 }

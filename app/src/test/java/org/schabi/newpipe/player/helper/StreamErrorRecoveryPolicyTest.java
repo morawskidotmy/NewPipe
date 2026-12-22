@@ -77,6 +77,35 @@ public class StreamErrorRecoveryPolicyTest {
     }
 
     @Test
+    public void recoveryAttemptsForCurrentItemSurviveStablePlayback() {
+        final StreamErrorRecoveryPolicy policy = new StreamErrorRecoveryPolicy();
+
+        // the stream failed, played for 90 seconds and failed again: the delays start over, but
+        // it is still the same stream failing, so the poTokens are recreated for it
+        assertEquals(BASE_RETRY_DELAY_MILLIS, policy.getRetryDelayMillis(0));
+        assertEquals(1, policy.getRecoveryAttemptsForCurrentItem());
+
+        assertEquals(BASE_RETRY_DELAY_MILLIS, policy.getRetryDelayMillis(90_000));
+        assertEquals(2, policy.getRecoveryAttemptsForCurrentItem());
+        // the delay counter has been reset by the playback which worked in between
+        assertEquals(1, policy.getConsecutiveAttempts());
+    }
+
+    @Test
+    public void recoveryAttemptsForCurrentItemAreResetForAnotherStream() {
+        final StreamErrorRecoveryPolicy policy = new StreamErrorRecoveryPolicy();
+
+        policy.getRetryDelayMillis(0);
+        policy.getRetryDelayMillis(90_000);
+        assertEquals(2, policy.getRecoveryAttemptsForCurrentItem());
+
+        policy.reset();
+
+        assertEquals(0, policy.getRecoveryAttemptsForCurrentItem());
+        assertEquals(0, policy.getConsecutiveAttempts());
+    }
+
+    @Test
     public void resetAllowsNewAttempts() {
         final StreamErrorRecoveryPolicy policy = new StreamErrorRecoveryPolicy();
 
