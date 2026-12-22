@@ -41,6 +41,12 @@ object PoTokenProviderImpl : PoTokenProvider {
      */
     private const val MIN_PO_TOKEN_RESET_INTERVAL_MILLIS = 30 * 1000L
 
+    /**
+     * How long a poToken generator which is being replaced is kept alive, so that the poTokens
+     * which are being generated with it can still be obtained.
+     */
+    private const val GENERATOR_CLOSE_DELAY_MILLIS = 30 * 1000L
+
     private val poTokenResetRateLimiter =
         PoTokenResetRateLimiter(MIN_PO_TOKEN_RESET_INTERVAL_MILLIS)
 
@@ -125,9 +131,14 @@ object PoTokenProviderImpl : PoTokenProvider {
                             null,
                             false
                         )
-                        // close the current webPoTokenGenerator on the main thread
-                        webPoTokenGenerator?.let {
-                            Handler(Looper.getMainLooper()).post { it.close() }
+                        // Close the current webPoTokenGenerator on the main thread, but only
+                        // after a delay: poTokens may still be generated with it by another
+                        // thread, and closing it fails those generations.
+                        webPoTokenGenerator?.let { previousGenerator ->
+                            Handler(Looper.getMainLooper()).postDelayed(
+                                { previousGenerator.close() },
+                                GENERATOR_CLOSE_DELAY_MILLIS
+                            )
                         }
 
                         // create a new webPoTokenGenerator

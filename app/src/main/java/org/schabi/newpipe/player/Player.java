@@ -41,6 +41,7 @@ import android.graphics.Bitmap;
 import android.media.AudioManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.support.v4.media.session.MediaSessionCompat;
 import android.util.Log;
 import android.view.LayoutInflater;
@@ -171,6 +172,12 @@ public final class Player implements PlaybackListener, Listener {
      */
     private static final long STABLE_PLAYBACK_RESET_MILLIS = 60_000; // 1 minute
 
+    /**
+     * The time after which a stream error recovery which didn't complete is considered as failed,
+     * so that the player doesn't stay blocked on it.
+     */
+    private static final long STREAM_ERROR_RECOVERY_TIMEOUT_MILLIS = 10_000; // 10 seconds
+
     /*//////////////////////////////////////////////////////////////////////////
     // Other constants
     //////////////////////////////////////////////////////////////////////////*/
@@ -279,8 +286,31 @@ public final class Player implements PlaybackListener, Listener {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     @Nullable
     private Runnable pendingStreamErrorRecovery;
-    @Nullable
-    private Runnable stablePlaybackReset;
+
+    /**
+     * The playback position at the last stream error, used to know whether the playback worked
+     * since then and whether the stream therefore deserves new recovery attempts.
+     */
+    private long lastStreamErrorPositionMillis = -1;
+
+    /**
+     * The time at which a stream error recovery which doesn't complete is considered as failed,
+     * so that the playback cannot get stuck on it.
+     */
+    private long streamErrorRecoveryDeadlineMillis;
+
+    /**
+     * Whether the stream info of the current item contains URLs which don't work anymore, e.g.
+     * because the stream failed and could not be recovered.
+     */
+    private boolean currentStreamUrlsAreStale;
+
+    /**
+     * Whether the stream info of the items of the play queue is likely to contain URLs which
+     * don't work anymore, because a stream of the queue failed. The other items were resolved at
+     * the same time, so their URLs may have expired as well.
+     */
+    private boolean queueStreamInfoIsStale;
 
     /**
      * Whether the stream which is currently played is being reloaded because it failed, e.g. to
@@ -637,6 +667,8 @@ public final class Player implements PlaybackListener, Listener {
 
         playQueue = queue;
         playQueue.init();
+        currentStreamUrlsAreStale = false;
+        queueStreamInfoIsStale = false;
         startStreamErrorRecoveryForNewStream();
         reloadPlayQueueManager();
 
@@ -701,7 +733,6 @@ public final class Player implements PlaybackListener, Listener {
 
         // cancel a pending stream error recovery attempt, it would act on a destroyed player
         cancelPendingStreamErrorRecovery();
-        cancelStablePlaybackReset();
 
         if (!exoPlayerIsNull()) {
             simpleExoPlayer.removeListener(this);
@@ -799,40 +830,16 @@ public final class Player implements PlaybackListener, Listener {
     private void startStreamErrorRecoveryForNewStream() {
         cancelPendingStreamErrorRecovery();
         streamErrorRecoveryPolicy.reset();
+        lastStreamErrorPositionMillis = -1;
     }
 
     /**
      * @return whether the stream which failed is waiting to be reloaded, or is being reloaded
      */
     private boolean isStreamErrorRecoveryInProgress() {
-        return pendingStreamErrorRecovery != null || isRecoveringStream;
-    }
-
-    /**
-     * Resets the number of stream error recovery attempts done in a row once the playback worked
-     * for {@link #STABLE_PLAYBACK_RESET_MILLIS}, so that a stream which only fails rarely gets
-     * new attempts.
-     */
-    private void scheduleStablePlaybackReset() {
-        cancelStablePlaybackReset();
-        stablePlaybackReset = () -> {
-            stablePlaybackReset = null;
-            if (currentState == STATE_PLAYING) {
-                if (DEBUG) {
-                    Log.d(TAG, "Playback - Playback is stable, allowing new stream error "
-                            + "recovery attempts");
-                }
-                streamErrorRecoveryPolicy.onStablePlayback();
-            }
-        };
-        mainHandler.postDelayed(stablePlaybackReset, STABLE_PLAYBACK_RESET_MILLIS);
-    }
-
-    private void cancelStablePlaybackReset() {
-        if (stablePlaybackReset != null) {
-            mainHandler.removeCallbacks(stablePlaybackReset);
-            stablePlaybackReset = null;
-        }
+        return pendingStreamErrorRecovery != null
+                || (isRecoveringStream
+                        && SystemClock.elapsedRealtime() < streamErrorRecoveryDeadlineMillis);
     }
 
     public void reloadPlayQueueManager() {
@@ -1278,13 +1285,6 @@ public final class Player implements PlaybackListener, Listener {
             Log.d(TAG, "changeState() called with: state = [" + state + "]");
         }
         currentState = state;
-
-        if (state == STATE_PLAYING) {
-            scheduleStablePlaybackReset();
-        } else {
-            cancelStablePlaybackReset();
-        }
-
         switch (state) {
             case STATE_BLOCKED:
                 onBlocked();
@@ -1379,6 +1379,13 @@ public final class Player implements PlaybackListener, Listener {
             // the next stream gets its own stream error recovery attempts
             startStreamErrorRecoveryForNewStream();
             playQueue.offsetIndex(+1);
+
+            if (queueStreamInfoIsStale) {
+                // The stream which just ended failed, so the stream infos of the other items of
+                // the queue were probably resolved at the same time and their URLs may not work
+                // anymore either, so load the next one from the service.
+                reloadPlayQueueManager(true);
+            }
         }
         if (isProgressLoopRunning()) {
             stopProgressLoop();
@@ -1781,6 +1788,23 @@ public final class Player implements PlaybackListener, Listener {
             return true;
         }
 
+        // The playback position is used instead of the time which passed since the last error,
+        // since it tells whether the playback actually worked in the meantime: buffering, a
+        // paused player or a device which was suspended shouldn't count.
+        final long positionMillis = simpleExoPlayer.getCurrentPosition();
+        if (lastStreamErrorPositionMillis != -1
+                && positionMillis - lastStreamErrorPositionMillis
+                        >= STABLE_PLAYBACK_RESET_MILLIS) {
+            Log.i(TAG, "Playback - The playback worked for a while, allowing new stream error "
+                    + "recovery attempts");
+            streamErrorRecoveryPolicy.onStablePlayback();
+        }
+        lastStreamErrorPositionMillis = positionMillis;
+
+        // The URLs of the stream are stale from now on, until the stream is loaded again.
+        currentStreamUrlsAreStale = true;
+        queueStreamInfoIsStale = true;
+
         // Note that the attempts are counted by StreamErrorRecoveryPolicy for all errors
         // together, so the budget of an error can already be used up by previous attempts for
         // other errors.
@@ -1838,6 +1862,8 @@ public final class Player implements PlaybackListener, Listener {
             // Keep the UI and the metadata of the stream while it is reloaded, as this is the
             // same stream and not a new one.
             isRecoveringStream = true;
+            streamErrorRecoveryDeadlineMillis =
+                    SystemClock.elapsedRealtime() + STREAM_ERROR_RECOVERY_TIMEOUT_MILLIS;
 
             // Reload the stream, forcing its stream info to be fetched again: the URLs of the
             // cached one are the ones which just failed.
@@ -1846,6 +1872,30 @@ public final class Player implements PlaybackListener, Listener {
         mainHandler.postDelayed(pendingStreamErrorRecovery, retryDelayMillis);
 
         return true;
+    }
+
+    @Override // own playback listener
+    public void onStreamInfoReloadFailed(@NonNull final PlayQueueItem item,
+                                         @NonNull final Throwable error) {
+        Log.e(TAG, "Playback - Could not load the stream info of the failed stream ["
+                + item.getTitle() + "] again", error);
+
+        cancelPendingStreamErrorRecovery();
+        currentStreamUrlsAreStale = true;
+
+        if (playQueue == null || playQueue.getItem() != item) {
+            return; // the user started another stream in the meantime
+        }
+
+        // Give up on this stream, but leave it in the queue so that the user can retry it, and
+        // don't pretend that it is still playing.
+        if (!isPlaying() && currentState != STATE_BLOCKED) {
+            changeState(STATE_PAUSED);
+        }
+
+        ErrorUtil.createNotification(context, new ErrorInfo(error, UserAction.PLAY_STREAM,
+                "Could not load the stream info of [" + item.getTitle() + "] again",
+                item.getServiceId(), item.getUrl()));
     }
 
     /**
@@ -1861,7 +1911,9 @@ public final class Player implements PlaybackListener, Listener {
                 // PlayQueue.error() doesn't wrap around, so the last stream can't be skipped
                 || playQueue.getIndex() + 1 >= playQueue.size()) {
             // The playback has failed and there is nothing to skip to, so don't pretend that the
-            // failed stream is still playing.
+            // failed stream is still playing. Its URLs are known not to work, so they are loaded
+            // again if the user retries the stream.
+            currentStreamUrlsAreStale = true;
             if (!isPlaying() && currentState != STATE_BLOCKED) {
                 changeState(STATE_PAUSED);
             }
@@ -2002,6 +2054,11 @@ public final class Player implements PlaybackListener, Listener {
             // prevent invalid positions when fast-forwarding/-rewinding
             simpleExoPlayer.seekTo(MathUtils.clamp(positionMillis, 0,
                     simpleExoPlayer.getDuration()));
+
+            if (isStreamErrorRecoveryInProgress()) {
+                // the playback resumes at the recovery position, so keep it in sync with the seek
+                setRecovery();
+            }
         }
     }
 
@@ -2045,10 +2102,12 @@ public final class Player implements PlaybackListener, Listener {
         if (isStopped() && !isStreamErrorRecoveryInProgress()) {
             // Some phones suspend a paused player after 10 minutes. This causes the player to
             // enter STATE_IDLE, causing playback to fail. So we try to recover from that here,
-            // and give the stream new error recovery attempts: if the cached stream info is the
-            // reason of the failure, it will be reloaded with fresh URLs when it fails again.
+            // and give the stream new error recovery attempts.
             startStreamErrorRecoveryForNewStream();
-            reloadPlayQueueManager();
+            // If the stream failed before, the URLs of the cached stream info are known not to
+            // work, so load it again instead of playing them once more.
+            reloadPlayQueueManager(currentStreamUrlsAreStale);
+            currentStreamUrlsAreStale = false;
         }
 
         simpleExoPlayer.play();

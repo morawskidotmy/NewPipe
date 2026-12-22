@@ -70,6 +70,19 @@ public interface PlaybackListener {
     MediaSource sourceOf(PlayQueueItem item, StreamInfo info);
 
     /**
+     * Called when the stream info of an item which was playing could not be loaded again, after
+     * its stream failed and its stream URLs had to be refreshed.
+     * <p>
+     * The listener is expected to give up on this item instead of playing it, since there is no
+     * media source for it, and to inform the user about the error.
+     * </p>
+     *
+     * @param item  the item whose stream info could not be loaded
+     * @param error the error which occurred while loading its stream info
+     */
+    void onStreamInfoReloadFailed(@NonNull PlayQueueItem item, @NonNull Throwable error);
+
+    /**
      * Called when the play queue can no longer be played or used.
      * Currently, this means the play queue is empty and complete.
      * Signals to the listener that it should shut down.

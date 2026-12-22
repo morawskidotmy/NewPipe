@@ -37,9 +37,11 @@ public final class StreamErrorRecoveryPolicy {
 
     /**
      * The maximum number of times the poTokens of the stream which is played are recreated, since
-     * a poToken generation is expensive.
+     * a poToken generation is expensive. One recreation is enough: the recovery attempts of a
+     * stream are done within a few seconds, while the poToken generator cannot be recreated again
+     * that quickly.
      */
-    public static final int MAX_PO_TOKEN_RESETS_FOR_CURRENT_ITEM = 2;
+    public static final int MAX_PO_TOKEN_RESETS_FOR_CURRENT_ITEM = 1;
 
     /**
      * The delay before the first recovery attempt. It is multiplied by the number of the attempt,

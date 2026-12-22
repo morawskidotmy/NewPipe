@@ -480,10 +480,8 @@ public class MediaSourceManager {
 
     private Single<ManagedMediaSource> getLoadedMediaSource(@NonNull final PlayQueueItem stream) {
         final boolean forceLoad = itemsToReloadWithFreshStreamInfo.contains(stream);
-        if (DEBUG) {
-            Log.d(TAG, "MediaSource - Loading=[" + stream.getTitle() + "] with "
-                    + (forceLoad ? "fresh" : "cached") + " stream info");
-        }
+        Log.i(TAG, "MediaSource - Loading=[" + stream.getTitle() + "] with "
+                + (forceLoad ? "fresh" : "cached") + " stream info");
 
         return stream.getStream(forceLoad)
                 .map(streamInfo -> Optional
@@ -530,9 +528,20 @@ public class MediaSourceManager {
         }
 
         loadingItems.remove(item);
-        itemsToReloadWithFreshStreamInfo.remove(item);
+        final boolean wasReloadedWithFreshStreamInfo =
+                itemsToReloadWithFreshStreamInfo.remove(item);
 
         if (disposed) {
+            return;
+        }
+
+        if (wasReloadedWithFreshStreamInfo && mediaSource instanceof FailedMediaSource) {
+            // The stream URLs were refreshed because the stream failed, and loading the stream
+            // info again didn't work either, so there is nothing to play. Don't play the silence
+            // of the FailedMediaSource: the player would treat it as the end of the stream and
+            // lose the playback position.
+            playbackListener.onStreamInfoReloadFailed(item,
+                    ((FailedMediaSource) mediaSource).getError());
             return;
         }
 
