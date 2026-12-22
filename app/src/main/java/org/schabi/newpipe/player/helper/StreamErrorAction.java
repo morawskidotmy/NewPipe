@@ -1,9 +1,7 @@
 package org.schabi.newpipe.player.helper;
 
 /**
- * What to do when the playback fails with an error which isn't a {@link
- * com.google.android.exoplayer2.PlaybackException#ERROR_CODE_BEHIND_LIVE_WINDOW BEHIND_LIVE_WINDOW}
- * error, see {@link StreamErrorClassifier}.
+ * What to do when the playback fails, see {@link StreamErrorClassifier}.
  */
 public enum StreamErrorAction {
     /**

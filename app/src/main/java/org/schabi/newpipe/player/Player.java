@@ -842,9 +842,20 @@ public final class Player implements PlaybackListener, Listener {
      * @return whether the stream which failed is waiting to be reloaded, or is being reloaded
      */
     private boolean isStreamErrorRecoveryInProgress() {
-        return pendingStreamErrorRecovery != null
-                || (isRecoveringStream
-                        && SystemClock.elapsedRealtime() < streamErrorRecoveryDeadlineMillis);
+        return pendingStreamErrorRecovery != null || isRecoveringStream();
+    }
+
+    /**
+     * @return whether the stream is being reloaded after it failed, which gives up once the
+     * recovery took longer than {@link #STREAM_ERROR_RECOVERY_TIMEOUT_MILLIS}
+     */
+    private boolean isRecoveringStream() {
+        if (isRecoveringStream
+                && SystemClock.elapsedRealtime() >= streamErrorRecoveryDeadlineMillis) {
+            Log.w(TAG, "Playback - Reloading the failed stream took too long, giving up on it");
+            isRecoveringStream = false;
+        }
+        return isRecoveringStream;
     }
 
     public void reloadPlayQueueManager() {
@@ -1259,7 +1270,7 @@ public final class Player implements PlaybackListener, Listener {
         // position is restored when the player is synchronized with the play queue again.
         currentItem = null;
 
-        if (!isRecoveringStream) {
+        if (!isRecoveringStream()) {
             currentMetadata = null;
             simpleExoPlayer.stop();
             isPrepared = false;
@@ -1674,32 +1685,33 @@ public final class Player implements PlaybackListener, Listener {
      * window. Then we seek to the latest timestamp and restart the playback.
      * This error is <b>catchable</b>.
      * </li>
-     * <li>Stream source errors, i.e. from
-     * {@link PlaybackException#ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE BAD_IO} to
-     * {@link PlaybackException#ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED UNSUPPORTED_FORMATS}:
-     * If the error can be caused by stream URLs which don't work anymore
+     * <li>If the error can be caused by stream URLs which don't work anymore
      * ({@link PlaybackException#ERROR_CODE_IO_BAD_HTTP_STATUS BAD_HTTP_STATUS},
      * {@link PlaybackException#ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE BAD_IO} and
      * {@link PlaybackException#ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
      * READ_POSITION_OUT_OF_RANGE}), the stream info of the current item is loaded again to get
      * fresh URLs, and the playback is resumed where it stopped, see
      * {@link #recoverFromStreamError(int)}. This error is <b>catchable</b> as long as recovery
-     * attempts are left; otherwise, and for the other errors of this group, the error is
-     * reported on the {@link PlayQueue}, which skips to the next stream if there is one.</li>
+     * attempts are left.</li>
+     * <li>For the other stream source errors, e.g.
+     * {@link PlaybackException#ERROR_CODE_PARSING_CONTAINER_MALFORMED MALFORMED_CONTAINER}:
+     * The error is reported on the {@link PlayQueue}, which skips to the next stream if there is
+     * one.</li>
      * <li>For {@link PlaybackException#ERROR_CODE_TIMEOUT PLAYER_TIMEOUT},
      * {@link PlaybackException#ERROR_CODE_IO_UNSPECIFIED MEDIA_SOURCE_RESOLVER_TIMEOUT} and
      * {@link PlaybackException#ERROR_CODE_IO_NETWORK_CONNECTION_FAILED NO_NETWORK}:
      * We can keep set the recovery record and keep to player at the current state until
      * it is ready to play by restarting the {@link MediaSourceManager}. The stream info is taken
      * from the cache, since these errors are usually caused by the network.</li>
-     * <li>On any ExoPlayer specific issue internal to its device interaction, such as
+     * <li>On any other error, such as
      * {@link PlaybackException#ERROR_CODE_DECODER_INIT_FAILED DECODER_ERROR}:
      * We terminate the playback.</li>
-     * <li>For any other unspecified issue internal: We set a recovery and try to restart
-     * the playback.</li>
      * For any error above that is <b>not</b> explicitly <b>catchable</b>, the player will
      * create a notification so users are aware.
      * </ul>
+     *
+     * <p>What is done for each error code is decided by
+     * {@link StreamErrorClassifier}.</p>
      *
      * @see com.google.android.exoplayer2.Player.Listener#onPlayerError(PlaybackException)
      */
@@ -1862,12 +1874,9 @@ public final class Player implements PlaybackListener, Listener {
                 return;
             }
 
-            if (recreatePoToken) {
-                if (PoTokenProviderImpl.INSTANCE.requestWebClientPoTokenReset()) {
-                    streamErrorRecoveryPolicy.onPoTokensRecreated();
-                } else {
-                    Log.w(TAG, "Playback - Not resetting the poTokens again so soon");
-                }
+            if (recreatePoToken
+                    && PoTokenProviderImpl.INSTANCE.requestWebClientPoTokenReset()) {
+                streamErrorRecoveryPolicy.onPoTokensRecreated();
             }
 
             // Keep the UI and the metadata of the stream while it is reloaded, as this is the
@@ -1891,12 +1900,12 @@ public final class Player implements PlaybackListener, Listener {
         Log.e(TAG, "Playback - Could not load the stream info of the failed stream ["
                 + item.getTitle() + "] again", error);
 
-        cancelPendingStreamErrorRecovery();
-        currentStreamUrlsAreStale = true;
-
         if (playQueue == null || playQueue.getItem() != item) {
             return; // the user started another stream in the meantime
         }
+
+        cancelPendingStreamErrorRecovery();
+        currentStreamUrlsAreStale = true;
 
         // Give up on this stream, but leave it in the queue so that the user can retry it, and
         // don't pretend that it is still playing.
@@ -2016,9 +2025,9 @@ public final class Player implements PlaybackListener, Listener {
         final int playQueueIndex = playQueue.indexOf(item);
         final int playlistIndex = simpleExoPlayer.getCurrentMediaItemIndex();
         final int playlistSize = simpleExoPlayer.getCurrentTimeline().getWindowCount();
-        final boolean removeThumbnailBeforeSync = currentItem == null
-                || currentItem.getServiceId() != item.getServiceId()
-                || !currentItem.getUrl().equals(item.getUrl());
+        final boolean removeThumbnailBeforeSync = currentMetadata == null
+                || currentMetadata.getServiceId() != item.getServiceId()
+                || !currentMetadata.getStreamUrl().equals(item.getUrl());
 
         currentItem = item;
 
@@ -2103,11 +2112,11 @@ public final class Player implements PlaybackListener, Listener {
         }
 
         if (currentState == STATE_COMPLETED) {
+            // the first stream gets its own stream error recovery attempts
+            startStreamErrorRecoveryForNewStream();
             if (playQueue.getIndex() == 0) {
                 seekToDefault();
             } else {
-                // the first stream gets its own stream error recovery attempts
-                startStreamErrorRecoveryForNewStream();
                 playQueue.setIndex(0);
             }
         }
@@ -2365,6 +2374,8 @@ public final class Player implements PlaybackListener, Listener {
         }
 
         if (playQueue.getIndex() == index && simpleExoPlayer.getCurrentMediaItemIndex() == index) {
+            // the stream is restarted, so it gets its own stream error recovery attempts
+            startStreamErrorRecoveryForNewStream();
             seekToDefault();
         } else {
             saveStreamProgressState();

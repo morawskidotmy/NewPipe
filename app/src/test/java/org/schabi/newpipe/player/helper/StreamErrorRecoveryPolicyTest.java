@@ -17,9 +17,9 @@ public class StreamErrorRecoveryPolicyTest {
     public void firstAttemptsAreDelayedMoreAndMore() {
         final StreamErrorRecoveryPolicy policy = new StreamErrorRecoveryPolicy();
 
-        assertEquals(BASE_RETRY_DELAY_MILLIS, policy.onStreamError());
-        assertEquals(2 * BASE_RETRY_DELAY_MILLIS, policy.onStreamError());
-        assertEquals(3 * BASE_RETRY_DELAY_MILLIS, policy.onStreamError());
+        assertEquals(BASE_RETRY_DELAY_MILLIS, policy.onStreamError(MAX_CONSECUTIVE_ATTEMPTS));
+        assertEquals(2 * BASE_RETRY_DELAY_MILLIS, policy.onStreamError(MAX_CONSECUTIVE_ATTEMPTS));
+        assertEquals(3 * BASE_RETRY_DELAY_MILLIS, policy.onStreamError(MAX_CONSECUTIVE_ATTEMPTS));
     }
 
     @Test
@@ -27,11 +27,12 @@ public class StreamErrorRecoveryPolicyTest {
         final StreamErrorRecoveryPolicy policy = new StreamErrorRecoveryPolicy();
 
         for (int i = 0; i < MAX_CONSECUTIVE_ATTEMPTS; ++i) {
-            assertEquals((i + 1) * BASE_RETRY_DELAY_MILLIS, policy.onStreamError());
+            assertEquals((i + 1) * BASE_RETRY_DELAY_MILLIS,
+                    policy.onStreamError(MAX_CONSECUTIVE_ATTEMPTS));
         }
 
-        assertEquals(NO_RETRY, policy.onStreamError());
-        assertEquals(NO_RETRY, policy.onStreamError());
+        assertEquals(NO_RETRY, policy.onStreamError(MAX_CONSECUTIVE_ATTEMPTS));
+        assertEquals(NO_RETRY, policy.onStreamError(MAX_CONSECUTIVE_ATTEMPTS));
     }
 
     @Test
@@ -39,25 +40,25 @@ public class StreamErrorRecoveryPolicyTest {
         final StreamErrorRecoveryPolicy policy = new StreamErrorRecoveryPolicy();
 
         for (int i = 0; i < MAX_CONSECUTIVE_ATTEMPTS; ++i) {
-            policy.onStreamError();
+            policy.onStreamError(MAX_CONSECUTIVE_ATTEMPTS);
         }
-        assertEquals(NO_RETRY, policy.onStreamError());
+        assertEquals(NO_RETRY, policy.onStreamError(MAX_CONSECUTIVE_ATTEMPTS));
 
         // the stream kept playing for long enough, so it deserves new attempts
         policy.onStablePlayback();
-        assertEquals(BASE_RETRY_DELAY_MILLIS, policy.onStreamError());
+        assertEquals(BASE_RETRY_DELAY_MILLIS, policy.onStreamError(MAX_CONSECUTIVE_ATTEMPTS));
     }
 
     @Test
     public void aStreamFailingAgainAfterStablePlaybackStillEscalates() {
         final StreamErrorRecoveryPolicy policy = new StreamErrorRecoveryPolicy();
 
-        policy.onStreamError();
+        policy.onStreamError(MAX_CONSECUTIVE_ATTEMPTS);
         assertFalse(policy.shouldRecreatePoTokens());
 
         // the playback worked for a while, then the same stream failed again
         policy.onStablePlayback();
-        assertEquals(BASE_RETRY_DELAY_MILLIS, policy.onStreamError());
+        assertEquals(BASE_RETRY_DELAY_MILLIS, policy.onStreamError(MAX_CONSECUTIVE_ATTEMPTS));
 
         assertTrue(policy.shouldRecreatePoTokens());
     }
@@ -74,13 +75,13 @@ public class StreamErrorRecoveryPolicyTest {
     public void maxAttemptsAreCheckedAgainstTheConsecutiveAttempts() {
         final StreamErrorRecoveryPolicy policy = new StreamErrorRecoveryPolicy();
 
-        policy.onStreamError();
-        policy.onStreamError();
+        policy.onStreamError(MAX_CONSECUTIVE_ATTEMPTS);
+        policy.onStreamError(MAX_CONSECUTIVE_ATTEMPTS);
 
         // the attempt budget of an error which only allows a single attempt is already used up
         assertEquals(NO_RETRY, policy.onStreamError(1));
         // ... but the shared budget of the other errors still has an attempt left
-        assertEquals(3 * BASE_RETRY_DELAY_MILLIS, policy.onStreamError());
+        assertEquals(3 * BASE_RETRY_DELAY_MILLIS, policy.onStreamError(MAX_CONSECUTIVE_ATTEMPTS));
     }
 
     @Test
@@ -88,10 +89,10 @@ public class StreamErrorRecoveryPolicyTest {
         final StreamErrorRecoveryPolicy policy = new StreamErrorRecoveryPolicy();
 
         assertFalse(policy.shouldRecreatePoTokens());
-        policy.onStreamError();
+        policy.onStreamError(MAX_CONSECUTIVE_ATTEMPTS);
         assertFalse(policy.shouldRecreatePoTokens());
 
-        policy.onStreamError();
+        policy.onStreamError(MAX_CONSECUTIVE_ATTEMPTS);
         assertTrue(policy.shouldRecreatePoTokens());
     }
 
@@ -99,8 +100,8 @@ public class StreamErrorRecoveryPolicyTest {
     public void poTokensAreNotRecreatedTooOftenForTheSameStream() {
         final StreamErrorRecoveryPolicy policy = new StreamErrorRecoveryPolicy();
 
-        policy.onStreamError();
-        policy.onStreamError();
+        policy.onStreamError(MAX_CONSECUTIVE_ATTEMPTS);
+        policy.onStreamError(MAX_CONSECUTIVE_ATTEMPTS);
 
         for (int i = 0; i < MAX_PO_TOKEN_RESETS_FOR_CURRENT_ITEM; ++i) {
             assertTrue(policy.shouldRecreatePoTokens());
@@ -117,7 +118,7 @@ public class StreamErrorRecoveryPolicyTest {
 
         // the reported problem: the stream plays for a while, then fails, again and again
         for (int failure = 0; failure < 10; ++failure) {
-            assertNotEquals(NO_RETRY, policy.onStreamError());
+            assertNotEquals(NO_RETRY, policy.onStreamError(MAX_CONSECUTIVE_ATTEMPTS));
 
             if (policy.shouldRecreatePoTokens()) {
                 policy.onPoTokensRecreated();
@@ -136,7 +137,7 @@ public class StreamErrorRecoveryPolicyTest {
         final StreamErrorRecoveryPolicy policy = new StreamErrorRecoveryPolicy();
 
         for (int i = 0; i < MAX_CONSECUTIVE_ATTEMPTS; ++i) {
-            policy.onStreamError();
+            policy.onStreamError(MAX_CONSECUTIVE_ATTEMPTS);
         }
         policy.onPoTokensRecreated();
         policy.onPoTokensRecreated();
@@ -146,7 +147,11 @@ public class StreamErrorRecoveryPolicyTest {
 
         assertEquals(0, policy.getRecoveryAttemptsForCurrentItem());
         assertEquals(0, policy.getConsecutiveAttempts());
-        assertEquals(BASE_RETRY_DELAY_MILLIS, policy.onStreamError());
+        assertEquals(BASE_RETRY_DELAY_MILLIS, policy.onStreamError(MAX_CONSECUTIVE_ATTEMPTS));
+
+        // the poTokens can be recreated again for the next stream, which needs two attempts
         assertFalse(policy.shouldRecreatePoTokens());
+        policy.onStreamError(MAX_CONSECUTIVE_ATTEMPTS);
+        assertTrue(policy.shouldRecreatePoTokens());
     }
 }

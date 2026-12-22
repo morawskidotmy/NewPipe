@@ -191,6 +191,11 @@ class PoTokenWebView private constructor(
             return@create
         }
         runOnMainThread(emitter) {
+            if (closed) {
+                // the generator was closed between the check above and this runnable
+                emitter.onError(PoTokenException("The poToken generator has been closed"))
+                return@runOnMainThread
+            }
             addPoTokenEmitter(identifier, emitter)
             val u8Identifier = stringToU8(identifier)
             webView.evaluateJavascript(

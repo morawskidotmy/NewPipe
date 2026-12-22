@@ -57,18 +57,9 @@ public final class StreamErrorRecoveryPolicy {
      * Reports a playback error caused by a stream source and returns how long to wait before
      * recovering from it.
      *
-     * @return the delay, in milliseconds, before reloading the stream, or {@link #NO_RETRY} if
-     * the stream should not be recovered
-     */
-    public long onStreamError() {
-        return onStreamError(MAX_CONSECUTIVE_ATTEMPTS);
-    }
-
-    /**
-     * Same as {@link #onStreamError()}, with a custom maximum number of consecutive attempts, e.g.
-     * for errors which can only be caused by a stale stream URL in rare cases.
-     *
-     * @param maxAttempts the maximum number of consecutive attempts
+     * @param maxAttempts the maximum number of consecutive attempts, e.g. less than
+     *                    {@link #MAX_CONSECUTIVE_ATTEMPTS} for errors which can only be caused by
+     *                    a stale stream URL in rare cases
      * @return the delay, in milliseconds, before reloading the stream, or {@link #NO_RETRY} if
      * the stream should not be recovered
      */

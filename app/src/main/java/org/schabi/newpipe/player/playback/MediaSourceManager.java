@@ -480,8 +480,8 @@ public class MediaSourceManager {
 
     private Single<ManagedMediaSource> getLoadedMediaSource(@NonNull final PlayQueueItem stream) {
         final boolean forceLoad = itemsToReloadWithFreshStreamInfo.contains(stream);
-        Log.i(TAG, "MediaSource - Loading=[" + stream.getTitle() + "] with "
-                + (forceLoad ? "fresh" : "cached") + " stream info");
+        Log.i(TAG, "MediaSource - Loading with " + (forceLoad ? "fresh" : "cached")
+                + " stream info");
 
         return stream.getStream(forceLoad)
                 .map(streamInfo -> Optional
