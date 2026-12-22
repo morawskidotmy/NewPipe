@@ -39,7 +39,7 @@ object PoTokenProviderImpl : PoTokenProvider {
      * The minimum time between two poToken resets, since recreating the generator is expensive and
      * a poToken which has just been rejected is unlikely to work again that quickly.
      */
-    private const val MIN_PO_TOKEN_RESET_INTERVAL_MILLIS = 30 * 1000L
+    private const val MIN_PO_TOKEN_RESET_INTERVAL_MILLIS = 2 * 60 * 1000L
 
     /**
      * How long a poToken generator which is being replaced is kept alive, so that the poTokens
@@ -134,9 +134,11 @@ object PoTokenProviderImpl : PoTokenProvider {
                         // Close the current webPoTokenGenerator on the main thread, but only
                         // after a delay: poTokens may still be generated with it by another
                         // thread, and closing it fails those generations.
-                        webPoTokenGenerator?.let { previousGenerator ->
+                        val previousGenerator = webPoTokenGenerator
+                        webPoTokenGenerator = null
+                        previousGenerator?.let {
                             Handler(Looper.getMainLooper()).postDelayed(
-                                { previousGenerator.close() },
+                                { it.close() },
                                 GENERATOR_CLOSE_DELAY_MILLIS
                             )
                         }

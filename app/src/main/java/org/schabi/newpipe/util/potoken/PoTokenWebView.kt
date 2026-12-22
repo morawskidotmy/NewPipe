@@ -26,6 +26,9 @@ class PoTokenWebView private constructor(
     private val generatorEmitter: SingleEmitter<PoTokenGenerator>
 ) : PoTokenGenerator {
     private val webView = WebView(context)
+
+    @Volatile
+    private var closed = false
     private val disposables = CompositeDisposable() // used only during initialization
     private val poTokenEmitters = mutableListOf<Pair<String, SingleEmitter<String>>>()
     private lateinit var expirationInstant: Instant
@@ -182,6 +185,10 @@ class PoTokenWebView private constructor(
     override fun generatePoToken(identifier: String): Single<String> = Single.create { emitter ->
         if (BuildConfig.DEBUG) {
             Log.d(TAG, "generatePoToken() called with identifier $identifier")
+        }
+        if (closed) {
+            emitter.onError(PoTokenException("The poToken generator has been closed"))
+            return@create
         }
         runOnMainThread(emitter) {
             addPoTokenEmitter(identifier, emitter)
@@ -347,6 +354,10 @@ class PoTokenWebView private constructor(
      */
     @MainThread
     override fun close() {
+        if (closed) {
+            return
+        }
+        closed = true
         disposables.dispose()
 
         // Fail the poToken generations which are still in progress, so that the threads waiting

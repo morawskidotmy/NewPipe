@@ -4,7 +4,7 @@ package org.schabi.newpipe.util.potoken
  * Limits how often the poToken generator is recreated, since doing so is expensive: it requires a
  * new visitor data request and a new WebView running BotGuard.
  *
- * <p>This class is not thread-safe and is meant to be used from a single thread.</p>
+ * <p>All methods are thread-safe.</p>
  */
 class PoTokenResetRateLimiter(private val minimumIntervalMillis: Long) {
     init {
@@ -20,6 +20,7 @@ class PoTokenResetRateLimiter(private val minimumIntervalMillis: Long) {
      * @return whether a reset is allowed, i.e. whether none was accepted within the last
      * [minimumIntervalMillis]
      */
+    @Synchronized
     fun tryReset(nowMillis: Long): Boolean {
         if (lastAcceptedMillis != Long.MIN_VALUE &&
             nowMillis - lastAcceptedMillis < minimumIntervalMillis

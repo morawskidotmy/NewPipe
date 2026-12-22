@@ -826,6 +826,11 @@ public final class Player implements PlaybackListener, Listener {
     /**
      * Starts the stream error recovery attempts of another stream: cancels a recovery attempt
      * which is still pending and gives the new stream its own attempts.
+     *
+     * <p>
+     * Must be called by every path which changes the current item of the play queue, e.g. by
+     * playing, skipping or selecting a stream, or when the playback of a stream ends.
+     * </p>
      */
     private void startStreamErrorRecoveryForNewStream() {
         cancelPendingStreamErrorRecovery();
@@ -1276,6 +1281,12 @@ public final class Player implements PlaybackListener, Listener {
             changeState(STATE_BUFFERING);
         }
         isRecoveringStream = false;
+        // The media source of the current item was just resolved, so its stream URLs are not
+        // stale anymore, and neither are the ones of the queue: the next stream is loaded from
+        // its prefetched stream info, which is replaced with fresh URLs by another recovery if
+        // it turns out not to work anymore.
+        currentStreamUrlsAreStale = false;
+        queueStreamInfoIsStale = false;
         simpleExoPlayer.setMediaSource(mediaSource, false);
         simpleExoPlayer.prepare();
     }
@@ -2095,6 +2106,8 @@ public final class Player implements PlaybackListener, Listener {
             if (playQueue.getIndex() == 0) {
                 seekToDefault();
             } else {
+                // the first stream gets its own stream error recovery attempts
+                startStreamErrorRecoveryForNewStream();
                 playQueue.setIndex(0);
             }
         }
@@ -2355,6 +2368,8 @@ public final class Player implements PlaybackListener, Listener {
             seekToDefault();
         } else {
             saveStreamProgressState();
+            // the selected stream gets its own stream error recovery attempts
+            startStreamErrorRecoveryForNewStream();
         }
         playQueue.setIndex(index);
     }
