@@ -139,7 +139,21 @@ public class PlayQueueItem implements Serializable {
 
     @NonNull
     public Single<StreamInfo> getStream() {
-        return ExtractorHelper.getStreamInfo(this.serviceId, this.url, false)
+        return getStream(false);
+    }
+
+    /**
+     * Loads the {@link StreamInfo} of this item.
+     *
+     * @param forceLoad whether the stream info must be fetched from the service again, even if a
+     *                  cached one is available. This is needed when the URLs contained in the
+     *                  cached stream info stopped working (e.g. because they expired), as only a
+     *                  fresh stream info contains URLs which can be used again.
+     * @return a {@link Single} which emits the {@link StreamInfo} of this item
+     */
+    @NonNull
+    public Single<StreamInfo> getStream(final boolean forceLoad) {
+        return ExtractorHelper.getStreamInfo(this.serviceId, this.url, forceLoad)
                 .subscribeOn(Schedulers.io())
                 .doOnError(throwable -> error = throwable);
     }

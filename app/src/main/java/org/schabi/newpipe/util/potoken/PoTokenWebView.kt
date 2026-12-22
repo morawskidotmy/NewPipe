@@ -349,6 +349,12 @@ class PoTokenWebView private constructor(
     override fun close() {
         disposables.dispose()
 
+        // Fail the poToken generations which are still in progress, so that the threads waiting
+        // for their results don't block forever.
+        popAllPoTokenEmitters().forEach { (_, emitter) ->
+            emitter.onError(PoTokenException("The poToken generator has been closed"))
+        }
+
         webView.clearHistory()
         // clears RAM cache and disk cache (globally for all WebViews)
         webView.clearCache(true)

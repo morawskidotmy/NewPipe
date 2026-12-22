@@ -22,6 +22,18 @@ object PoTokenProviderImpl : PoTokenProvider {
     private var webPoTokenStreamingPot: String? = null
     private var webPoTokenGenerator: PoTokenGenerator? = null
 
+    /**
+     * Whether the WebView-based poToken generator and the visitor data it is tied to must be
+     * recreated the next time a poToken is requested.
+     *
+     * <p>This is set without acquiring [WebPoTokenGenLock] on purpose: that lock is held by
+     * background threads during network requests and during the (blocking) WebView initialization,
+     * which itself requires the main thread to make progress, so waiting for it on the main thread
+     * could stall the app or even deadlock it.</p>
+     */
+    @Volatile
+    private var webPoTokenGeneratorResetRequested = false
+
     override fun getWebClientPoToken(videoId: String): PoTokenResult? {
         if (!webViewSupported || webViewBadImpl) {
             return null
@@ -46,6 +58,19 @@ object PoTokenProviderImpl : PoTokenProvider {
     }
 
     /**
+     * Requests the recreation of the WebView-based poToken generator and of the visitor data it is
+     * tied to, which happens the next time a poToken is requested. This is what an app restart
+     * does, and is needed when YouTube starts rejecting the poTokens previously generated for
+     * streams (which results in stream URLs returning HTTP 403 errors).
+     *
+     * <p>This method doesn't block and doesn't wait for a poToken generation which is in progress,
+     * so it is safe to call it from the main thread.</p>
+     */
+    fun requestWebClientPoTokenReset() {
+        webPoTokenGeneratorResetRequested = true
+    }
+
+    /**
      * @param forceRecreate whether to force the recreation of [webPoTokenGenerator], to be used in
      * case the current [webPoTokenGenerator] threw an error last time
      * [PoTokenGenerator.generatePoToken] was called
@@ -56,8 +81,13 @@ object PoTokenProviderImpl : PoTokenProvider {
 
         val (poTokenGenerator, visitorData, streamingPot, hasBeenRecreated) =
             synchronized(WebPoTokenGenLock) {
+                // A reset might have been requested without this lock being acquired, see
+                // requestWebClientPoTokenReset()
+                val resetRequested = webPoTokenGeneratorResetRequested
+                webPoTokenGeneratorResetRequested = false
+
                 val shouldRecreate = webPoTokenGenerator == null || forceRecreate ||
-                    webPoTokenGenerator!!.isExpired()
+                    resetRequested || webPoTokenGenerator!!.isExpired()
 
                 if (shouldRecreate) {
                     val innertubeClientRequestInfo = InnertubeClientRequestInfo.ofWebClient()

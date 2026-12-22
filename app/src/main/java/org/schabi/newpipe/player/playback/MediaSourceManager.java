@@ -117,6 +117,15 @@ public class MediaSourceManager {
     @NonNull
     private final Set<PlayQueueItem> loadingItems;
 
+    /**
+     * Items whose {@link org.schabi.newpipe.extractor.stream.StreamInfo} must be fetched again
+     * from the service, bypassing the info cache, the next time their media source is loaded:
+     * the URLs of a cached stream info may not work anymore, so reusing it would result in a
+     * playback error again.
+     */
+    @NonNull
+    private final Set<PlayQueueItem> itemsToReloadWithFreshStreamInfo;
+
     @NonNull
     private final AtomicBoolean isBlocked;
 
@@ -129,14 +138,36 @@ public class MediaSourceManager {
                               @NonNull final PlayQueue playQueue) {
         this(listener, playQueue, 400L,
                 /*playbackNearEndGapMillis=*/TimeUnit.MILLISECONDS.convert(30, TimeUnit.SECONDS),
-                /*progressUpdateIntervalMillis*/TimeUnit.MILLISECONDS.convert(2, TimeUnit.SECONDS));
+                /*progressUpdateIntervalMillis*/TimeUnit.MILLISECONDS.convert(2, TimeUnit.SECONDS),
+                /*forceReloadCurrentItemStreamInfo=*/false);
+    }
+
+    /**
+     * Same as {@link #MediaSourceManager(PlaybackListener, PlayQueue)}, but allows to force the
+     * stream info of the item which is currently playing to be fetched again from the service,
+     * instead of being taken from the cache.
+     *
+     * @param listener                          the {@link PlaybackListener} to notify
+     * @param playQueue                         the {@link PlayQueue} to use
+     * @param forceReloadCurrentItemStreamInfo  whether the stream info of the item currently
+     *                                          being played must be reloaded from the service
+     * @see PlayQueueItem#getStream(boolean)
+     */
+    public MediaSourceManager(@NonNull final PlaybackListener listener,
+                              @NonNull final PlayQueue playQueue,
+                              final boolean forceReloadCurrentItemStreamInfo) {
+        this(listener, playQueue, 400L,
+                /*playbackNearEndGapMillis=*/TimeUnit.MILLISECONDS.convert(30, TimeUnit.SECONDS),
+                /*progressUpdateIntervalMillis*/TimeUnit.MILLISECONDS.convert(2, TimeUnit.SECONDS),
+                forceReloadCurrentItemStreamInfo);
     }
 
     private MediaSourceManager(@NonNull final PlaybackListener listener,
                                @NonNull final PlayQueue playQueue,
                                final long loadDebounceMillis,
                                final long playbackNearEndGapMillis,
-                               final long progressUpdateIntervalMillis) {
+                               final long progressUpdateIntervalMillis,
+                               final boolean forceReloadCurrentItemStreamInfo) {
         if (playQueue.getBroadcastReceiver() == null) {
             throw new IllegalArgumentException("Play Queue has not been initialized.");
         }
@@ -166,6 +197,14 @@ public class MediaSourceManager {
 
         this.loadingItems = Collections.synchronizedSet(new ArraySet<>());
 
+        this.itemsToReloadWithFreshStreamInfo = Collections.synchronizedSet(new ArraySet<>());
+        if (forceReloadCurrentItemStreamInfo) {
+            final PlayQueueItem currentItem = playQueue.getItem();
+            if (currentItem != null) {
+                itemsToReloadWithFreshStreamInfo.add(currentItem);
+            }
+        }
+
         playQueue.getBroadcastReceiver()
                 .observeOn(AndroidSchedulers.mainThread())
                 .subscribe(getReactor());
@@ -188,6 +227,7 @@ public class MediaSourceManager {
 
         playQueueReactor.cancel();
         loaderReactor.dispose();
+        itemsToReloadWithFreshStreamInfo.clear();
     }
 
     /*//////////////////////////////////////////////////////////////////////////
@@ -420,7 +460,7 @@ public class MediaSourceManager {
     }
 
     private Single<ManagedMediaSource> getLoadedMediaSource(@NonNull final PlayQueueItem stream) {
-        return stream.getStream()
+        return stream.getStream(itemsToReloadWithFreshStreamInfo.contains(stream))
                 .map(streamInfo -> Optional
                         .ofNullable(playbackListener.sourceOf(stream, streamInfo))
                         .<ManagedMediaSource>flatMap(source ->
@@ -463,6 +503,7 @@ public class MediaSourceManager {
         }
 
         loadingItems.remove(item);
+        itemsToReloadWithFreshStreamInfo.remove(item);
 
         final int itemIndex = playQueue.indexOf(item);
         // Only update the playlist timeline for items at the current index or after.
