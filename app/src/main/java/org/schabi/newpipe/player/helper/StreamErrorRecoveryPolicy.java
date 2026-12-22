@@ -25,8 +25,8 @@ package org.schabi.newpipe.player.helper;
  */
 public final class StreamErrorRecoveryPolicy {
     /**
-     * The value returned by the {@code getRetryDelayMillis} methods when no recovery attempt
-     * should be made.
+     * The value returned by the {@code onStreamError} methods when no recovery attempt should
+     * be made.
      */
     public static final long NO_RETRY = -1;
 
@@ -58,19 +58,19 @@ public final class StreamErrorRecoveryPolicy {
      * @return the delay, in milliseconds, before reloading the stream, or {@link #NO_RETRY} if
      * the stream should not be recovered
      */
-    public long getRetryDelayMillis() {
-        return getRetryDelayMillis(MAX_CONSECUTIVE_ATTEMPTS);
+    public long onStreamError() {
+        return onStreamError(MAX_CONSECUTIVE_ATTEMPTS);
     }
 
     /**
-     * Same as {@link #getRetryDelayMillis()}, with a custom maximum number of consecutive
-     * attempts, e.g. for errors which can only be caused by a stale stream URL in rare cases.
+     * Same as {@link #onStreamError()}, with a custom maximum number of consecutive attempts, e.g.
+     * for errors which can only be caused by a stale stream URL in rare cases.
      *
      * @param maxAttempts the maximum number of consecutive attempts
      * @return the delay, in milliseconds, before reloading the stream, or {@link #NO_RETRY} if
      * the stream should not be recovered
      */
-    public long getRetryDelayMillis(final int maxAttempts) {
+    public long onStreamError(final int maxAttempts) {
         if (consecutiveAttempts >= maxAttempts) {
             return NO_RETRY;
         }
@@ -110,7 +110,9 @@ public final class StreamErrorRecoveryPolicy {
 
     /**
      * To be called when the poTokens have been recreated, so that they are not recreated again
-     * and again for the same stream.
+     * and again for the same stream. Once the poTokens have been recreated
+     * {@link #MAX_PO_TOKEN_RESETS_FOR_CURRENT_ITEM} times, the stream is given up on after a few
+     * attempts instead of recreating the poTokens forever.
      */
     public void onPoTokensRecreated() {
         ++poTokenResetsForCurrentItem;

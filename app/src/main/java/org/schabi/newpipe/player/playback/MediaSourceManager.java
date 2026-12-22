@@ -479,7 +479,13 @@ public class MediaSourceManager {
     }
 
     private Single<ManagedMediaSource> getLoadedMediaSource(@NonNull final PlayQueueItem stream) {
-        return stream.getStream(itemsToReloadWithFreshStreamInfo.contains(stream))
+        final boolean forceLoad = itemsToReloadWithFreshStreamInfo.contains(stream);
+        if (DEBUG) {
+            Log.d(TAG, "MediaSource - Loading=[" + stream.getTitle() + "] with "
+                    + (forceLoad ? "fresh" : "cached") + " stream info");
+        }
+
+        return stream.getStream(forceLoad)
                 .map(streamInfo -> Optional
                         .ofNullable(playbackListener.sourceOf(stream, streamInfo))
                         .<ManagedMediaSource>flatMap(source ->
@@ -503,6 +509,8 @@ public class MediaSourceManager {
                         })
                 )
                 .onErrorReturn(throwable -> {
+                    Log.w(TAG, "MediaSource - Could not load stream info of [" + stream.getTitle()
+                            + "]", throwable);
                     if (throwable instanceof ExtractionException) {
                         return FailedMediaSource.of(stream, new StreamInfoLoadException(throwable));
                     }

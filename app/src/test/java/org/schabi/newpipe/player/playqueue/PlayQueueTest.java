@@ -159,6 +159,34 @@ public class PlayQueueTest {
         }
     }
 
+    public static class ErrorTests {
+        @Test
+        public void errorSkipsToTheNextStream() {
+            final List<PlayQueueItem> streams = List.of(
+                    makeItemWithUrl("URL_0"), makeItemWithUrl("URL_1"));
+            final PlayQueue queue = makePlayQueue(0, streams);
+
+            queue.error();
+
+            assertEquals(1, queue.getIndex());
+            assertEquals("URL_1", queue.getItem().getUrl());
+        }
+
+        @Test
+        public void errorDoesNotWrapAroundPastTheLastStream() {
+            // Player#skipCurrentStream() relies on this: it must not report an error for the last
+            // stream of a queue, since the play queue index would then point past its end
+            final List<PlayQueueItem> streams = List.of(
+                    makeItemWithUrl("URL_0"), makeItemWithUrl("URL_1"));
+            final PlayQueue queue = makePlayQueue(1, streams);
+
+            queue.error();
+
+            assertEquals(2, queue.getIndex());
+            assertNull(queue.getItem());
+        }
+    }
+
     public static class EqualsTests {
         private final PlayQueueItem item1 = makeItemWithUrl("URL_1");
         private final PlayQueueItem item2 = makeItemWithUrl("URL_2");

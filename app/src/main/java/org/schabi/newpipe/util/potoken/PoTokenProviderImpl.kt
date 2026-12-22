@@ -86,6 +86,7 @@ object PoTokenProviderImpl : PoTokenProvider {
         }
 
         webPoTokenGeneratorResetRequested.set(true)
+        Log.w(TAG, "The poToken generator will be recreated for the next poToken request")
         return true
     }
 
@@ -108,6 +109,8 @@ object PoTokenProviderImpl : PoTokenProvider {
                     resetRequested || webPoTokenGenerator!!.isExpired()
 
                 if (shouldRecreate) {
+                    Log.w(TAG, "Recreating the poToken generator")
+
                     try {
                         val innertubeClientRequestInfo = InnertubeClientRequestInfo.ofWebClient()
                         innertubeClientRequestInfo.clientInfo.clientVersion =
