@@ -2,7 +2,9 @@ package org.schabi.newpipe.util.potoken
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
+import java.util.concurrent.atomic.AtomicBoolean
 import org.schabi.newpipe.App
 import org.schabi.newpipe.BuildConfig
 import org.schabi.newpipe.extractor.NewPipe
@@ -31,8 +33,16 @@ object PoTokenProviderImpl : PoTokenProvider {
      * which itself requires the main thread to make progress, so waiting for it on the main thread
      * could stall the app or even deadlock it.</p>
      */
-    @Volatile
-    private var webPoTokenGeneratorResetRequested = false
+    private val webPoTokenGeneratorResetRequested = AtomicBoolean(false)
+
+    /**
+     * The minimum time between two poToken resets, since recreating the generator is expensive and
+     * a poToken which has just been rejected is unlikely to work again that quickly.
+     */
+    private const val MIN_PO_TOKEN_RESET_INTERVAL_MILLIS = 5 * 60 * 1000L
+
+    private val webPoTokenResetRequestLock = Any()
+    private var lastWebPoTokenResetRequestMillis = 0L
 
     override fun getWebClientPoToken(videoId: String): PoTokenResult? {
         if (!webViewSupported || webViewBadImpl) {
@@ -67,7 +77,16 @@ object PoTokenProviderImpl : PoTokenProvider {
      * so it is safe to call it from the main thread.</p>
      */
     fun requestWebClientPoTokenReset() {
-        webPoTokenGeneratorResetRequested = true
+        synchronized(webPoTokenResetRequestLock) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastWebPoTokenResetRequestMillis < MIN_PO_TOKEN_RESET_INTERVAL_MILLIS) {
+                Log.w(TAG, "Not resetting the poToken generator again so soon")
+                return
+            }
+            lastWebPoTokenResetRequestMillis = now
+        }
+
+        webPoTokenGeneratorResetRequested.set(true)
     }
 
     /**
@@ -83,8 +102,7 @@ object PoTokenProviderImpl : PoTokenProvider {
             synchronized(WebPoTokenGenLock) {
                 // A reset might have been requested without this lock being acquired, see
                 // requestWebClientPoTokenReset()
-                val resetRequested = webPoTokenGeneratorResetRequested
-                webPoTokenGeneratorResetRequested = false
+                val resetRequested = webPoTokenGeneratorResetRequested.getAndSet(false)
 
                 val shouldRecreate = webPoTokenGenerator == null || forceRecreate ||
                     resetRequested || webPoTokenGenerator!!.isExpired()

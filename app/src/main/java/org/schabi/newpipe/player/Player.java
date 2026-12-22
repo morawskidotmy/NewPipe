@@ -504,6 +504,8 @@ public final class Player implements PlaybackListener, Listener {
             // and we should retry in this case
             if (simpleExoPlayer.getPlaybackState()
                     == com.google.android.exoplayer2.Player.STATE_IDLE) {
+                // the user asked for this stream again, so give it new error recovery attempts
+                streamErrorRecoveryPolicy.reset();
                 simpleExoPlayer.prepare();
             }
             simpleExoPlayer.seekTo(playQueue.getIndex(), newQueue.getItem().getRecoveryPosition());
@@ -518,6 +520,8 @@ public final class Player implements PlaybackListener, Listener {
             // and we should retry in this case
             if (simpleExoPlayer.getPlaybackState()
                     == com.google.android.exoplayer2.Player.STATE_IDLE) {
+                // the user asked for this stream again, so give it new error recovery attempts
+                streamErrorRecoveryPolicy.reset();
                 simpleExoPlayer.prepare();
             }
             simpleExoPlayer.setPlayWhenReady(playWhenReady);
@@ -738,13 +742,7 @@ public final class Player implements PlaybackListener, Listener {
     }
 
     public void setRecovery() {
-        if (playQueue == null || exoPlayerIsNull()) {
-            return;
-        }
-
-        if (playQueue.getIndex() != simpleExoPlayer.getCurrentMediaItemIndex()) {
-            // The player and the play queue are not in sync, so the current position belongs to
-            // another stream and must not be saved for this one.
+        if (playQueue == null || exoPlayerIsNull() || !isPlayerInSyncWithQueue()) {
             return;
         }
 
@@ -760,6 +758,18 @@ public final class Player implements PlaybackListener, Listener {
         // No further checks due to the discussion in
         // https://github.com/TeamNewPipe/NewPipe/pull/7195#issuecomment-962624380
         setRecovery(queuePos, MathUtils.clamp(windowPos, 0, duration));
+    }
+
+    /**
+     * Checks that the {@link PlayQueue} and the position of the player refer to the same stream,
+     * e.g. to make sure that the current playback position is not saved for another stream.
+     *
+     * @return whether the index of the play queue and the index of the current media item of the
+     * player are equal
+     */
+    private boolean isPlayerInSyncWithQueue() {
+        return playQueue != null && !exoPlayerIsNull()
+                && playQueue.getIndex() == simpleExoPlayer.getCurrentMediaItemIndex();
     }
 
     private void setRecovery(final int queuePos, final long windowPos) {
@@ -1301,6 +1311,8 @@ public final class Player implements PlaybackListener, Listener {
         UIs.call(PlayerUi::onCompleted);
 
         if (playQueue.getIndex() < playQueue.size() - 1) {
+            // the next stream gets its own stream error recovery attempts
+            streamErrorRecoveryPolicy.reset();
             playQueue.offsetIndex(+1);
         }
         if (isProgressLoopRunning()) {
@@ -1529,6 +1541,8 @@ public final class Player implements PlaybackListener, Listener {
                 // Player index may be invalid when playback is blocked
                 if (getCurrentState() != STATE_BLOCKED && newIndex != playQueue.getIndex()) {
                     saveStreamProgressStateCompleted(); // current stream has ended
+                    // the stream error recovery attempts are per stream
+                    streamErrorRecoveryPolicy.reset();
                     playQueue.setIndex(newIndex);
                 }
                 break;
@@ -1689,8 +1703,15 @@ public final class Player implements PlaybackListener, Listener {
             return false;
         }
 
+        final PlayQueueItem item = playQueue.getItem();
+        if (item == null) {
+            return false;
+        }
+
         // A stream position which is out of range is unlikely to be fixed by reloading the
-        // stream, so only make a single attempt for it.
+        // stream, so only make a single attempt for it. Note that the attempts are counted by
+        // StreamErrorRecoveryPolicy for all errors together, so this budget can already be used
+        // up by previous attempts for other errors.
         final int maxAttempts = errorCode == ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
                 ? 1 : StreamErrorRecoveryPolicy.MAX_CONSECUTIVE_ATTEMPTS;
         final long retryDelayMillis = streamErrorRecoveryPolicy.getRetryDelayMillis(
@@ -1698,11 +1719,6 @@ public final class Player implements PlaybackListener, Listener {
         if (retryDelayMillis == StreamErrorRecoveryPolicy.NO_RETRY) {
             Log.e(TAG, "Playback - Unable to recover from the stream error, giving up after "
                     + streamErrorRecoveryPolicy.getConsecutiveAttempts() + " attempts");
-            return false;
-        }
-
-        final PlayQueueItem item = playQueue.getItem();
-        if (item == null) {
             return false;
         }
 
@@ -1721,7 +1737,9 @@ public final class Player implements PlaybackListener, Listener {
         }
 
         // Inform the user that the stream is being reloaded by switching to the buffering state.
-        onBuffering();
+        if (currentState != STATE_BLOCKED) {
+            changeState(STATE_BUFFERING);
+        }
 
         // Only reset the poToken generator once per series of attempts: the second attempt uses
         // fresh stream URLs, and only if that didn't help the poTokens themselves have to be
@@ -1760,11 +1778,21 @@ public final class Player implements PlaybackListener, Listener {
      * user can retry them instead of ending up with a player which has nothing to play.
      */
     private void skipCurrentStream() {
-        if (exoPlayerIsNull() || playQueue == null || playQueue.size() <= 1) {
+        // Don't restart the playback which is going to be reported as failed.
+        if (pendingStreamErrorRecovery != null) {
+            mainHandler.removeCallbacks(pendingStreamErrorRecovery);
+            pendingStreamErrorRecovery = null;
+        }
+
+        if (exoPlayerIsNull() || playQueue == null || playQueue.size() <= 1
+                // PlayQueue.error() doesn't wrap around, so the last stream can't be skipped
+                || playQueue.getIndex() + 1 >= playQueue.size()) {
             return;
         }
 
         playQueue.error();
+        // the next stream gets its own stream error recovery attempts
+        streamErrorRecoveryPolicy.reset();
 
         // The next stream gets its URLs from the cached stream info as well by default, but that
         // info is as old as the one of the stream which just failed, so it may not work either.
@@ -1838,11 +1866,6 @@ public final class Player implements PlaybackListener, Listener {
         }
         if (exoPlayerIsNull() || playQueue == null) {
             return; // nothing to synchronize
-        }
-
-        if (currentItem != item) {
-            // Another stream is starting, so it gets its own stream error recovery attempts.
-            streamErrorRecoveryPolicy.reset();
         }
 
         if (currentItem == item) {
@@ -1943,11 +1966,11 @@ public final class Player implements PlaybackListener, Listener {
 
         if (isStopped()) {
             // Some phones suspend a paused player after 10 minutes. This causes the player to
-            // enter STATE_IDLE, causing playback to fail. So we try to recover from that here.
-            // The stream info is loaded from the network again as well, because the URLs of the
-            // cached one may not work anymore, which is what restarting the app worked around.
+            // enter STATE_IDLE, causing playback to fail. So we try to recover from that here,
+            // and give the stream new error recovery attempts: if the cached stream info is the
+            // reason of the failure, it will be reloaded with fresh URLs when it fails again.
             streamErrorRecoveryPolicy.reset();
-            reloadPlayQueueManager(true);
+            reloadPlayQueueManager();
         }
 
         simpleExoPlayer.play();
@@ -1997,7 +2020,12 @@ public final class Player implements PlaybackListener, Listener {
             playQueue.offsetIndex(0);
         } else {
             saveStreamProgressState();
+            final int oldIndex = playQueue.getIndex();
             playQueue.offsetIndex(-1);
+            if (playQueue.getIndex() != oldIndex) {
+                // the stream which is played now gets its own error recovery attempts
+                streamErrorRecoveryPolicy.reset();
+            }
         }
         triggerProgressUpdate();
     }
@@ -2011,7 +2039,12 @@ public final class Player implements PlaybackListener, Listener {
         }
 
         saveStreamProgressState();
+        final int oldIndex = playQueue.getIndex();
         playQueue.offsetIndex(+1);
+        if (playQueue.getIndex() != oldIndex) {
+            // the stream which is played now gets its own error recovery attempts
+            streamErrorRecoveryPolicy.reset();
+        }
         triggerProgressUpdate();
     }
 
@@ -2067,8 +2100,7 @@ public final class Player implements PlaybackListener, Listener {
     }
 
     public void saveStreamProgressState() {
-        if (exoPlayerIsNull() || currentMetadata == null || playQueue == null
-                || playQueue.getIndex() != simpleExoPlayer.getCurrentMediaItemIndex()) {
+        if (exoPlayerIsNull() || currentMetadata == null || !isPlayerInSyncWithQueue()) {
             // Make sure play queue and current window index are equal, to prevent saving state for
             // the wrong stream on discontinuity (e.g. when the stream just changed but the
             // playQueue index and currentMetadata still haven't updated)

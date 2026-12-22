@@ -64,6 +64,19 @@ public class StreamErrorRecoveryPolicyTest {
     }
 
     @Test
+    public void maxAttemptsAreCheckedAgainstTheConsecutiveAttempts() {
+        final StreamErrorRecoveryPolicy policy = new StreamErrorRecoveryPolicy();
+
+        policy.getRetryDelayMillis(0);
+        policy.getRetryDelayMillis(1);
+
+        // the attempt budget of an error which only allows a single attempt is already used up
+        assertEquals(NO_RETRY, policy.getRetryDelayMillis(2, 1));
+        // ... but the shared budget of the other errors still has an attempt left
+        assertEquals(3 * BASE_RETRY_DELAY_MILLIS, policy.getRetryDelayMillis(3));
+    }
+
+    @Test
     public void resetAllowsNewAttempts() {
         final StreamErrorRecoveryPolicy policy = new StreamErrorRecoveryPolicy();
 

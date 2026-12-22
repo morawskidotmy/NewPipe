@@ -134,6 +134,12 @@ public class MediaSourceManager {
 
     private final Handler removeMediaSourceHandler = new Handler();
 
+    /**
+     * Whether this manager has been disposed, e.g. because the player was reloaded with another
+     * one. A disposed manager must not change the state of the player anymore.
+     */
+    private boolean disposed;
+
     public MediaSourceManager(@NonNull final PlaybackListener listener,
                               @NonNull final PlayQueue playQueue) {
         this(listener, playQueue, 400L,
@@ -221,6 +227,12 @@ public class MediaSourceManager {
         if (DEBUG) {
             Log.d(TAG, "close() called.");
         }
+
+        disposed = true;
+
+        // Don't let a disposed manager unblock the player with one of its media sources when its
+        // removal from the playlist completes after this call.
+        removeMediaSourceHandler.removeCallbacksAndMessages(null);
 
         debouncedSignal.onComplete();
         debouncedLoader.dispose();
@@ -389,6 +401,10 @@ public class MediaSourceManager {
     }
 
     private synchronized void maybeSynchronizePlayer() {
+        if (disposed) {
+            return;
+        }
+
         if (isPlayQueueReady() && isPlaybackReady()) {
             final boolean isBlockReleased = maybeUnblock();
             maybeSync(isBlockReleased);
@@ -504,6 +520,10 @@ public class MediaSourceManager {
 
         loadingItems.remove(item);
         itemsToReloadWithFreshStreamInfo.remove(item);
+
+        if (disposed) {
+            return;
+        }
 
         final int itemIndex = playQueue.indexOf(item);
         // Only update the playlist timeline for items at the current index or after.
