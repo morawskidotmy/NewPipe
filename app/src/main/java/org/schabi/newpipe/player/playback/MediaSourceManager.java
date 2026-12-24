@@ -9,8 +9,11 @@ import androidx.collection.ArraySet;
 
 import org.reactivestreams.Subscriber;
 import org.reactivestreams.Subscription;
+import org.schabi.newpipe.extractor.ServiceList;
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
+import org.schabi.newpipe.extractor.stream.StreamInfo;
 import org.schabi.newpipe.player.mediaitem.MediaItemTag;
+import org.schabi.newpipe.player.drm.SoundCloudDrmResolver;
 import org.schabi.newpipe.player.mediasource.FailedMediaSource;
 import org.schabi.newpipe.player.mediasource.LoadedMediaSource;
 import org.schabi.newpipe.player.mediasource.ManagedMediaSource;
@@ -473,6 +476,7 @@ public class MediaSourceManager {
                 + " stream info");
 
         return stream.getStream(forceLoad)
+                .onErrorResumeNext(throwable -> resolveDrmStreamIfNeeded(stream, throwable))
                 .map(streamInfo -> Optional
                         .ofNullable(playbackListener.sourceOf(stream, streamInfo))
                         .<ManagedMediaSource>flatMap(source ->
@@ -507,6 +511,26 @@ public class MediaSourceManager {
                             TimeUnit.SECONDS);
                     return FailedMediaSource.of(stream, new Exception(throwable), allowRetryIn);
                 });
+    }
+
+    /**
+     * SoundCloud tracks which are protected by DRM are not returned by the extractor, since it
+     * doesn't support encrypted streams. Resolve them with the {@link SoundCloudDrmResolver} if
+     * the extractor couldn't find any stream for a SoundCloud item.
+     *
+     * @param stream    the item whose stream info could not be loaded
+     * @param throwable the error which occurred while loading its stream info
+     * @return the stream info of the DRM-protected stream, or an error if there is none
+     */
+    @NonNull
+    private Single<StreamInfo> resolveDrmStreamIfNeeded(
+            @NonNull final PlayQueueItem stream, @NonNull final Throwable throwable) {
+        if (stream.getServiceId() == ServiceList.SoundCloud.getServiceId()
+                && throwable instanceof StreamInfo.StreamExtractException) {
+            Log.i(TAG, "MediaSource - No stream found, trying DRM-protected streams");
+            return SoundCloudDrmResolver.resolve(stream.getUrl());
+        }
+        return Single.error(throwable);
     }
 
     private void onMediaSourceReceived(@NonNull final PlayQueueItem item,

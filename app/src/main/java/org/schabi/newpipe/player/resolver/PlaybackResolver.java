@@ -35,6 +35,7 @@ import org.schabi.newpipe.extractor.stream.StreamInfo;
 import org.schabi.newpipe.extractor.stream.StreamType;
 import org.schabi.newpipe.extractor.stream.VideoStream;
 import org.schabi.newpipe.player.datasource.NonUriHlsDataSourceFactory;
+import org.schabi.newpipe.player.drm.DrmStream;
 import org.schabi.newpipe.player.helper.PlayerDataSource;
 import org.schabi.newpipe.player.mediaitem.MediaItemTag;
 import org.schabi.newpipe.player.mediaitem.StreamInfoTag;
@@ -342,7 +343,11 @@ public interface PlaybackResolver extends Resolver<StreamInfo, MediaSource> {
             throws ResolverException {
         if (stream.isUrl()) {
             throwResolverExceptionIfUrlNullOrEmpty(stream.getContent());
-            return dataSource.getHlsMediaSourceFactory(null).createMediaSource(
+            final DrmStream drmStream = DrmStream.findByPlaylistUrl(stream.getContent());
+            final HlsMediaSource.Factory hlsMediaSourceFactory = drmStream != null
+                    ? dataSource.getDrmHlsMediaSourceFactory(drmStream)
+                    : dataSource.getHlsMediaSourceFactory(null);
+            return hlsMediaSourceFactory.createMediaSource(
                     new MediaItem.Builder()
                             .setTag(metadata)
                             .setUri(Uri.parse(stream.getContent()))

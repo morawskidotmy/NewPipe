@@ -5,9 +5,14 @@ import static org.schabi.newpipe.MainActivity.DEBUG;
 import android.content.Context;
 import android.util.Log;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.google.android.exoplayer2.C;
 import com.google.android.exoplayer2.database.StandaloneDatabaseProvider;
+import com.google.android.exoplayer2.drm.DefaultDrmSessionManager;
+import com.google.android.exoplayer2.drm.FrameworkMediaDrm;
+import com.google.android.exoplayer2.drm.HttpMediaDrmCallback;
 import com.google.android.exoplayer2.source.ProgressiveMediaSource;
 import com.google.android.exoplayer2.source.SingleSampleMediaSource;
 import com.google.android.exoplayer2.source.dash.DashMediaSource;
@@ -29,6 +34,7 @@ import org.schabi.newpipe.extractor.services.youtube.dashmanifestcreators.Youtub
 import org.schabi.newpipe.extractor.services.youtube.dashmanifestcreators.YoutubeProgressiveDashManifestCreator;
 import org.schabi.newpipe.player.datasource.NonUriHlsDataSourceFactory;
 import org.schabi.newpipe.player.datasource.YoutubeHttpDataSource;
+import org.schabi.newpipe.player.drm.DrmStream;
 
 import java.io.File;
 
@@ -176,6 +182,27 @@ public class PlayerDataSource {
     //region YouTube media source factories
     public HlsMediaSource.Factory getYoutubeHlsMediaSourceFactory() {
         return new HlsMediaSource.Factory(ytHlsCacheDataSourceFactory);
+    }
+
+    /**
+     * Builds a media source factory for a stream which is protected by Widevine DRM, e.g. an
+     * encrypted SoundCloud track. The license is requested from the license server of the stream
+     * with its license token, and the keys are provided by the Widevine DRM system of the device.
+     *
+     * @param drmStream the DRM-protected stream
+     * @return a factory which creates HLS media sources with a Widevine DRM session
+     */
+    public HlsMediaSource.Factory getDrmHlsMediaSourceFactory(@NonNull final DrmStream drmStream) {
+        final HttpMediaDrmCallback drmCallback = new HttpMediaDrmCallback(
+                drmStream.getLicenseUrl() + "?license_token=" + drmStream.getLicenseToken(),
+                new DefaultHttpDataSource.Factory().setUserAgent(DownloaderImpl.USER_AGENT));
+        final DefaultDrmSessionManager drmSessionManager = new DefaultDrmSessionManager.Builder()
+                .setUuidAndExoMediaDrmProvider(C.WIDEVINE_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
+                .setMultiSession(true)
+                .build(drmCallback);
+
+        return new HlsMediaSource.Factory(cacheDataSourceFactory)
+                .setDrmSessionManagerProvider(mediaItem -> drmSessionManager);
     }
 
     public DashMediaSource.Factory getYoutubeDashMediaSourceFactory() {
